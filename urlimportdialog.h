@@ -14,6 +14,7 @@
 #include "listexpander.h"
 #include "sourceprovider.h"
 #include "trackmetadata.h"
+#include "trimsplitdialog.h"
 
 class QLabel;
 class QLineEdit;
@@ -135,6 +136,14 @@ private:
     // The edit dialog's applied fields onto the rows (the non-empty
     // ones; the row's display follows).
     void editRows(const QList<QTreeWidgetItem*> &rows);
+    // The row's "Split / Trim…": the dialog opens modal over the wizard,
+    // and on accept the row is replaced by the result's segment rows.
+    void splitRow(QTreeWidgetItem *row);
+    // The accepted segments in place of the row (its position, its
+    // section head; each carries its window, the inherited metadata and
+    // its title suffix).
+    void applySplit(QTreeWidgetItem *row,
+                    const QList<TrimSplitDialog::Segment> &segments);
     void onFilterTextChanged(const QString &text);
     void onVisibleSelectAllClicked();
     void onVisibleSelectNoneClicked();
@@ -175,6 +184,9 @@ private:
     void updateAddButton();
     // The section head's state for the checked/total mix of its rows.
     static Qt::CheckState headState(int checked, int total);
+    // The head's check state from its rows' (all checked → checked, none
+    // → unchecked, mixed → partial).
+    void refreshHeadState(QTreeWidgetItem *head);
 
     UiState* m_state = nullptr;
     QStackedWidget* m_stack;
@@ -204,9 +216,9 @@ private:
     // the user set (empty ones dropped — they keep the gathered value).
     QHash<QString, TrackMeta> m_edits;
     QList<Section> m_sections;
-    // The metadata the split rows carry (their window clamps the duration,
-    // their title is suffixed), keyed by entry key: sourceMeta() merges
-    // them in like everything else.
+    // The metadata the split/trim rows carry (the source's full duration
+    // — the window never folds into it — and the suffixed title), keyed
+    // by entry key: sourceMeta() merges them in like everything else.
     QHash<QString, TrackMeta> m_segments;
     QList<ImportEntry> m_confirmed;
 

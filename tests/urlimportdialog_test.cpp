@@ -17,8 +17,11 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QSpinBox>
 #include <QStackedWidget>
+#include <QTableWidget>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 
@@ -106,6 +109,7 @@ private slots:
     void selectNoneThenFilterThenPick();
     void selectAllChecksOnlyVisibleRows();
     void rowContextMenuEditsMetadata();
+    void rowContextMenuSplitsTheRow();
     void cancelEditChangesNothing();
     void bulkEditAppliesToSelectedRows();
     void plainSourceEditOverridesFetchedMetadata();
@@ -941,8 +945,10 @@ void UrlImportDialogTest::rowContextMenuEditsMetadata()
 
     QMenu* menu = requestRowMenu(dialog, row1);
     QVERIFY(menu != nullptr);
-    QCOMPARE(menu->actions().size(), 1);
-    QCOMPARE(menu->actions().first()->text(), QString("Edit metadata…"));
+    // A solo row offers the metadata edit and the split/trim.
+    QCOMPARE(menu->actions().size(), 2);
+    QCOMPARE(menu->actions().at(0)->text(), QString("Edit metadata…"));
+    QCOMPARE(menu->actions().at(1)->text(), QString("Split / Trim…"));
     menu->actions().first()->trigger();
     QDialog* edit = openEditor();
     QVERIFY(edit != nullptr);
@@ -969,6 +975,79 @@ void UrlImportDialogTest::rowContextMenuEditsMetadata()
     QCOMPARE(meta.value(segmentKey(v1)).album, QString("Old Album"));
     QCOMPARE(meta.value(segmentKey(v2)).title, QString("Second"));
     QCOMPARE(meta.value(segmentKey(v2)).album, QString(""));
+}
+
+void UrlImportDialogTest::rowContextMenuSplitsTheRow()
+{
+    // "Split / Trim…" replaces the row with its segments: each carries
+    // its window, inherits the metadata and takes a suffixed title; the
+    // confirmed entries and the metadata are keyed by the segment keys
+    // (the source's full duration rides on them — the window never folds
+    // into it).
+    const QUrl v1("https://music.example.com/watch?v=1");
+    const QUrl listUrl("https://music.example.com/watch?v=1&list=L1");
+    m_provider.m_urls = { listUrl.toString() };
+    ListEntries list;
+    ListVideo a(v1);
+    a.title = "First";
+    a.artist = "The Band";
+    a.durationMs = 60000;
+    list.videos = { a };
+    m_provider.m_lists[listUrl.toString()] = list;
+    QVERIFY(SourceManager::getInstance()->registerProvider(&m_provider));
+
+    UrlImportDialog* dialog = openDialog();
+    QSignalSpy spy(dialog, &UrlImportDialog::sourcesConfirmed);
+    submit(dialog, { listUrl.toString() });
+    QTreeWidget* t = tree(dialog);
+    QTreeWidgetItem* row = t->topLevelItem(0)->child(0);
+
+    QMenu* menu = requestRowMenu(dialog, row);
+    QVERIFY(menu != nullptr);
+    menu->actions().at(1)->trigger();  // "Split / Trim…"
+    QDialog* split = openEditor();
+    QVERIFY(split != nullptr);
+    QCOMPARE(split->objectName(), QString("trimSplit"));
+
+    // The split mode: two even segments of the whole source.
+    split->findChild<QToolButton*>("splitModeButton")->click();
+    QTableWidget* table = split->findChild<QTableWidget*>("segmentsTable");
+    QVERIFY(table != nullptr);
+    QCOMPARE(table->rowCount(), 1);
+    split->findChild<QSpinBox*>("evenCountSpin")->setValue(2);
+    split->findChild<QPushButton*>("evenButton")->click();
+    QCOMPARE(table->rowCount(), 2);
+    split->findChild<QPushButton*>("okButton")->click();
+
+    // The row is replaced by the segment rows: windows, suffixed titles,
+    // effective lengths.
+    QTreeWidgetItem* head = t->topLevelItem(0);
+    QCOMPARE(head->childCount(), 2);
+    QTreeWidgetItem* seg1 = head->child(0);
+    QTreeWidgetItem* seg2 = head->child(1);
+    QCOMPARE(seg1->text(0), QString::fromUtf8("First \xE2\x80\x94 1/2"));
+    QCOMPARE(seg2->text(0), QString::fromUtf8("First \xE2\x80\x94 2/2"));
+    QCOMPARE(seg1->text(3), QString("0:30"));
+    const ImportEntry e1 = seg1->data(0, Qt::UserRole).value<ImportEntry>();
+    const ImportEntry e2 = seg2->data(0, Qt::UserRole).value<ImportEntry>();
+    QCOMPARE(e1.url, v1);
+    QCOMPARE(e1.startMs, qint64(0));
+    QCOMPARE(e1.endMs, qint64(30000));
+    QCOMPARE(e2.startMs, qint64(30000));
+    QCOMPARE(e2.endMs, qint64(60000));
+
+    dialog->findChild<QPushButton*>("addButton")->click();
+    QCOMPARE(spy.count(), 1);
+    const QList<ImportEntry> entries = confirmedEntries(spy);
+    QCOMPARE(entries.size(), 2);
+    QCOMPARE(entries.at(0).endMs, qint64(30000));
+    QCOMPARE(entries.at(1).startMs, qint64(30000));
+    const QHash<QString, TrackMeta> meta = sourceMeta(spy);
+    QCOMPARE(meta.value(segmentKey(v1, 0, 30000)).title,
+             QString::fromUtf8("First \xE2\x80\x94 1/2"));
+    QCOMPARE(meta.value(segmentKey(v1, 0, 30000)).durationMs, qint64(60000));
+    QCOMPARE(meta.value(segmentKey(v1, 30000, 60000)).title,
+             QString::fromUtf8("First \xE2\x80\x94 2/2"));
 }
 
 void UrlImportDialogTest::cancelEditChangesNothing()

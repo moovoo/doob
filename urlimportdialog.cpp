@@ -753,14 +753,20 @@ void UrlImportDialog::onTreeItemChanged(QTreeWidgetItem *item, int column)
         }
     } else {
         // ... and the head reflects the mixed state of its rows.
-        QTreeWidgetItem* head = item->parent();
-        int checked = 0;
-        for (int j = 0; j < head->childCount(); ++j)
-            if (head->child(j)->checkState(0) == Qt::Checked)
-                ++checked;
-        head->setCheckState(0, headState(checked, head->childCount()));
+        refreshHeadState(item->parent());
     }
     updateAddButton();
+}
+
+// The head's check state from its rows' (all checked → checked, none →
+// unchecked, mixed → partial).
+void UrlImportDialog::refreshHeadState(QTreeWidgetItem *head)
+{
+    int checked = 0;
+    for (int j = 0; j < head->childCount(); ++j)
+        if (head->child(j)->checkState(0) == Qt::Checked)
+            ++checked;
+    head->setCheckState(0, headState(checked, head->childCount()));
 }
 
 void UrlImportDialog::onTreeContextMenu(const QPoint &pos)
@@ -784,7 +790,8 @@ void UrlImportDialog::onTreeContextMenu(const QPoint &pos)
     if (rows.size() < 2)
         rows.append(item);
     // One editor at a time.
-    if (findChild<QDialog*>(QStringLiteral("metadataEdit")) != nullptr)
+    if (findChild<QDialog*>(QStringLiteral("metadataEdit")) != nullptr
+        || findChild<QDialog*>(QStringLiteral("trimSplit")) != nullptr)
         return;
     QMenu* menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
@@ -798,7 +805,86 @@ void UrlImportDialog::onTreeContextMenu(const QPoint &pos)
         menu->hide();
         editRows(rows);
     });
+    if (rows.size() == 1) {
+        // A solo row can be trimmed or split (a bulk selection cannot —
+        // one window per source).
+        QTreeWidgetItem* row = rows.first();
+        QAction* splitAction = menu->addAction(QStringLiteral("Split / Trim…"));
+        connect(splitAction, &QAction::triggered, this, [this, menu, row] {
+            menu->hide();
+            splitRow(row);
+        });
+    }
     menu->popup(m_tree->viewport()->mapToGlobal(pos));
+}
+
+void UrlImportDialog::splitRow(QTreeWidgetItem *row)
+{
+    const ImportEntry entry =
+        row->data(0, Qt::UserRole).value<ImportEntry>();
+    // The source's total length (the dialog validates against it; a
+    // segment row re-splits inside its window, so the same full length).
+    const TrackMeta base = sourceMeta().value(entry.key());
+    TrimSplitDialog* dialog = new TrimSplitDialog(
+        base.title.isEmpty() ? row->text(0) : base.title,
+        base.durationMs, entry.startMs, entry.endMs, this);
+    connect(dialog, &QDialog::finished, this, [this, dialog, row](int result) {
+        const QList<TrimSplitDialog::Segment> segments =
+            (result == QDialog::Accepted) ? dialog->segments() : QList<TrimSplitDialog::Segment>();
+        dialog->deleteLater();
+        if (!segments.isEmpty())
+            applySplit(row, segments);
+    });
+    // Modal to the wizard, non-blocking: the review stays testable
+    // (the result lands in the finished slot above).
+    dialog->setModal(true);
+    dialog->open();
+}
+
+void UrlImportDialog::applySplit(
+        QTreeWidgetItem *row, const QList<TrimSplitDialog::Segment> &segments)
+{
+    Q_ASSERT(!segments.isEmpty());
+    QTreeWidgetItem* head = row->parent();
+    const int index = head->indexOfChild(row);
+    const ImportEntry entry =
+        row->data(0, Qt::UserRole).value<ImportEntry>();
+    // The pre-split effective metadata: each segment inherits it (the
+    // source's full duration rides on the item — the window never folds
+    // into it; the row shows the effective length), the title gets its
+    // suffix.
+    const TrackMeta base = sourceMeta().value(entry.key());
+    const QString displayTitle = base.title.isEmpty() ? row->text(0) : base.title;
+    m_populating = true;
+    const QIcon icon = row->icon(0);
+    // The segments inherit the row's selection (an unchecked row's parts
+    // are not wanted either).
+    const Qt::CheckState checkState = row->checkState(0);
+    delete row;
+    for (int i = 0; i < segments.size(); ++i) {
+        const TrimSplitDialog::Segment &segment = segments.at(i);
+        const ImportEntry seg{ entry.url, segment.startMs, segment.endMs };
+        TrackMeta meta = base;
+        if (!segment.titleSuffix.isEmpty())
+            meta.title = displayTitle + QStringLiteral(" — ") + segment.titleSuffix;
+        m_segments[seg.key()] = meta;
+        QTreeWidgetItem* item = new QTreeWidgetItem(head);
+        head->insertChild(index + i, item);
+        item->setData(0, Qt::UserRole, QVariant::fromValue(seg));
+        item->setText(0, meta.title.isEmpty() ? seg.url.toString() : meta.title);
+        item->setText(1, meta.artist);
+        item->setText(2, meta.album);
+        const qint64 effective =
+            effectiveWindowMs(segment.startMs, segment.endMs, base.durationMs);
+        if (effective > 0)
+            item->setText(3, MediaListModel::formatDuration(effective, true));
+        item->setIcon(0, icon);
+        item->setCheckState(0, checkState);
+    }
+    m_populating = false;
+    // The head's check state follows its rows.
+    refreshHeadState(head);
+    updateAddButton();
 }
 
 void UrlImportDialog::editRows(const QList<QTreeWidgetItem*> &rows)

@@ -93,6 +93,7 @@ set(PROJECT_SOURCES
         mediagroupview.h mediagroupview.cpp
         listexpander.h listexpander.cpp
         urlimportdialog.h urlimportdialog.cpp
+        trimsplitdialog.h trimsplitdialog.cpp
         librarywidget.h librarywidget.cpp
         playlist.h
         playlistfile.h playlistfile.cpp
@@ -373,6 +374,7 @@ set(TEST_SOURCES
         tests/librarywidget_test.cpp
         tests/listexpander_test.cpp
         tests/urlimportdialog_test.cpp
+        tests/trimsplitdialog_test.cpp
         tests/playlistfile_test.cpp
         tests/playlistmanager_test.cpp
         tests/cliimport_test.cpp

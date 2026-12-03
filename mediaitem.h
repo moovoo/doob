@@ -8,6 +8,21 @@
 #include <QUrl>
 #include <QVariantMap>
 
+// The length a window [startMs, endMs) of a source of durationMs plays:
+// clamped by the source's real duration when known (endMs == 0 runs to
+// its end), floored at 0 — 0 when it cannot be computed (an unknown
+// source with no end). The window arithmetic every display and the
+// import wizard share.
+inline qint64 effectiveWindowMs(qint64 startMs, qint64 endMs,
+                                qint64 durationMs)
+{
+    qint64 end = endMs > 0 ? endMs : durationMs;
+    if (durationMs > 0 && end > durationMs)
+        end = durationMs;
+    const qint64 out = end - startMs;
+    return out > 0 ? out : 0;
+}
+
 struct MediaItem
 {
     enum Kind { Local = 0, Remote, Plugin };
@@ -65,11 +80,7 @@ struct MediaItem
     // leaves the window as given). Floored at 0.
     qint64 effectiveDurationMs() const
     {
-        qint64 end = endMs > 0 ? endMs : durationMs;
-        if (durationMs > 0 && end > durationMs)
-            end = durationMs;
-        const qint64 out = end - startMs;
-        return out > 0 ? out : 0;
+        return effectiveWindowMs(startMs, endMs, durationMs);
     }
 
     bool operator==(const MediaItem &other) const { return id == other.id; }
