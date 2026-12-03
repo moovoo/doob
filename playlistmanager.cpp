@@ -1063,6 +1063,13 @@ void PlaylistManager::load()
             insertPlaylistRow(pl);
             loadPlaylistItems(db, pl);
         }
+    } else {
+        // A failed open (a failed migration) would otherwise leave the
+        // session running without persistence and no trace in the console;
+        // Database::open already logged why.
+        qWarning("PlaylistManager: load: cannot open %s, continuing "
+                 "without persistence",
+                 qPrintable(m_storagePath));
     }
 
     // The current playlist comes from the SettingsManager, stored as id

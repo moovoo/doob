@@ -11,7 +11,9 @@ The files:
 - `doob.db` (SQLite) — the single database, with two **components**:
   each owns its connection, its tables and its own schema version, so
   they can evolve independently. Both point their `Database` at
-  `Settings::dbPath()`.
+  `Settings::dbPath()`. Pre-migration backups sit next to it as
+  `doob.db.<component>.v<version>-<yyyy-MM-dd>.bak` (see Schema
+  migrations below).
   - `items` (`MediaItemStore`, v2): the **single item universe** —
     `media_items` (one row per item: `source TEXT UNIQUE`, an
     `in_library` flag, all standard metadata fields, `kind`,
@@ -502,7 +504,20 @@ reads the component's version from the `schema_version` table (one row
 per component; a missing table or row is version 0), then applies every
 pending step one by one, **each in its own transaction together with the
 version bump** — a failed step rolls back completely, `open()` returns
-false, and the step is retried on the next open. `Database::execStatements`
+false, and the step is retried on the next open. Before the first pending
+step of an **existing** file, `open()` also copies the whole database next
+to itself — `<file>.<component>.v<version>-<yyyy-MM-dd>.bak` (a `.1`,
+`.2`, … suffix when the name is already taken), `version` being the
+component's schema version before the migration — so a step that fails or
+misbehaves can be restored from the pre-migration state; a file created by
+the open is fresh and skipped, and a failed copy aborts the open like a
+failed step. Logging is diagnostic by design: every line carries the
+component, the file and the from/to versions — the backup's path (so a
+support report knows which files to grab), one line per applied step, the
+up-to-date state when nothing runs, and on failure the phase (applying /
+recording the version / committing) plus the failing statement and its
+SQLite error. The components' `load()` warn once when the open fails, so a
+session running without persistence is visible in the console. `Database::execStatements`
 and `Database::tableColumns` are the building blocks for steps (the latter
 scopes its `PRAGMA table_info` query — see the schema-lock gotcha in
 AGENTS.md).

@@ -537,7 +537,18 @@ These hold across components; the component-specific detail lives in
   returns a `QJsonObject` in Qt6 (a `QVariantMap` in Qt5), and a
   `Q_PLUGIN_METADATA(... FILE "...")` JSON must exist when moc runs.
 - `QTemporaryDir` has **no path setter** — the fixed path goes in the
-  constructor (`QTemporaryDir dir{"/tmp/.../fixed"}`).
+  constructor (`QTemporaryDir dir{"/tmp/.../fixed"}`). Related: this
+  distro's Qt `QFileInfo::completeBaseName()` returns only the name, with
+  the directory dropped (upstream keeps it) — build absolute paths from
+  `dir().filePath(...)` or `path() + "/"` instead.
+- This distro's Qt `QTemporaryDir` does **not** inherit from `QDir`
+  (upstream does), and `QDir::entryList` has no single-`QString` filter
+  overload — use `QDir(path).entryList({ "*.ext" })`.
+- This distro's Qt `QSqlDatabase::lastError()` is **not** updated by query
+  failures (it stays empty even while the failed `QSqlQuery` is alive) —
+  only connection-level events like a failed `open()` populate it. Read
+  the error from the `QSqlQuery` itself (`q.lastError()`) at the failure
+  site; a later `db.rollback()` is no help either.
 
 ## Rules
 

@@ -726,8 +726,15 @@ bool MediaItemStore::save()
 
 void MediaItemStore::load()
 {
-    if (!ensureOpen())
+    if (!ensureOpen()) {
+        // A failed open (a failed migration) would otherwise leave the
+        // session running without persistence and no trace in the console;
+        // Database::open already logged why.
+        qWarning("MediaItemStore: load: cannot open %s, continuing "
+                 "without persistence",
+                 qPrintable(m_storagePath));
         return;
+    }
 
     QSqlDatabase db = m_db.database();
     m_items.clear();

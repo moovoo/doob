@@ -1,4 +1,7 @@
 #include <QtTest>
+#include <QDate>
+#include <QFile>
+#include <QFileInfo>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -23,6 +26,8 @@ private slots:
     void missingVersionRecordFallsBackToZero();
     void componentsShareAFileIndependently();
     void failedMigrationRollsBackAndStops();
+    void migrationBacksUpThePreMigrationFile();
+    void backupNameCollisionsGetASuffix();
     void inTransactionCommitsAndRollsBack();
 
 private:
@@ -98,6 +103,14 @@ int DatabaseTest::versionOf(const QString &path, const QString &component) const
     return version;
 }
 
+// The plain (unsuffixed) backup name open() would pick for a file at
+// version of component, today's date — the tests' expected path.
+QString backupName(const QString &path, const QString &component, int version)
+{
+    return path + QStringLiteral(".%1.v%2-").arg(component, QString::number(version))
+        + QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd")) + ".bak";
+}
+
 QStringList DatabaseTest::tables(const QString &path) const
 {
     QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "doob_tables_check");
@@ -127,6 +140,9 @@ void DatabaseTest::freshDatabaseRunsAllMigrations()
     QCOMPARE(stepLog(path), QStringList({ "v1", "v2" }));
     QCOMPARE(tables(path),
              QStringList({ "data", "more", "schema_version", "step_log" }));
+
+    // A fresh file has nothing to lose: no backup is written.
+    QVERIFY(QDir(m_dir->path()).entryList({ QStringLiteral("*.bak") }).isEmpty());
 }
 
 void DatabaseTest::openIsIdempotent()
@@ -138,9 +154,12 @@ void DatabaseTest::openIsIdempotent()
     Database again;
     QVERIFY(again.open(path, "comp", kMigrations));
 
-    // Already at the latest version: nothing is re-applied.
+    // Already at the latest version: nothing is re-applied and no backup
+    // is written (the file was fresh on the first open, the second has no
+    // pending step).
     QCOMPARE(again.schemaVersion(), 2);
     QCOMPARE(stepLog(path), QStringList({ "v1", "v2" }));
+    QVERIFY(QDir(m_dir->path()).entryList({ QStringLiteral("*.bak") }).isEmpty());
 }
 
 void DatabaseTest::onlyPendingMigrationsAreApplied()
@@ -152,11 +171,14 @@ void DatabaseTest::onlyPendingMigrationsAreApplied()
     QCOMPARE(versionOf(path, "comp"), 1);
     QCOMPARE(stepLog(path), QStringList({ "v1" }));
 
-    // The full history then applies only the pending step.
+    // The full history then applies only the pending step — and backs up
+    // the pre-existing v1 file first.
     Database db2;
     QVERIFY(db2.open(path, "comp", kMigrations));
     QCOMPARE(db2.schemaVersion(), 2);
     QCOMPARE(stepLog(path), QStringList({ "v1", "v2" }));
+    QCOMPARE(QDir(m_dir->path()).entryList({ QStringLiteral("*.bak") }),
+             QStringList({ QFileInfo(backupName(path, "comp", 1)).fileName() }));
 }
 
 void DatabaseTest::missingVersionRecordFallsBackToZero()
@@ -182,6 +204,9 @@ void DatabaseTest::missingVersionRecordFallsBackToZero()
     // v1's create was a no-op for the existing table; both steps logged.
     QCOMPARE(db.schemaVersion(), 2);
     QCOMPARE(stepLog(path), QStringList({ "v1", "v2" }));
+
+    // A legacy file with unknown content is backed up too (as version 0).
+    QVERIFY(QFile::exists(backupName(path, "comp", 0)));
 }
 
 void DatabaseTest::componentsShareAFileIndependently()
@@ -226,6 +251,11 @@ void DatabaseTest::componentsShareAFileIndependently()
     QCOMPARE(stepLog(path), QStringList({ "a1", "b1" }));
     QCOMPARE(tables(path),
              QStringList({ "a_table", "b_table", "schema_version", "step_log" }));
+
+    // Only b's open had a pre-existing file with pending steps: one backup,
+    // named after b and its (missing) version 0.
+    QCOMPARE(QDir(m_dir->path()).entryList({ QStringLiteral("*.bak") }),
+             QStringList({ QFileInfo(backupName(path, "b", 0)).fileName() }));
 }
 
 void DatabaseTest::failedMigrationRollsBackAndStops()
@@ -260,10 +290,59 @@ void DatabaseTest::failedMigrationRollsBackAndStops()
     QVERIFY(!tables(path).contains("doomed"));
     QVERIFY(tables(path).contains("data"));
 
-    // The next open retries the same step and fails the same way.
+    // The next open retries the same step and fails the same way — but its
+    // pre-migration backup is written before the failing step, so the v1
+    // state survives in it.
     Database db2;
     QVERIFY(!db2.open(path, "comp", kFailing));
     QCOMPARE(versionOf(path, "comp"), 1);
+    const QString backup = backupName(path, "comp", 1);
+    QVERIFY(QFile::exists(backup));
+    QCOMPARE(stepLog(backup), QStringList({ "v1" }));
+}
+
+void DatabaseTest::migrationBacksUpThePreMigrationFile()
+{
+    const QString path = m_dir->path() + "/backup.db";
+    // Bring the file to v1 first, so the next open has a pre-existing
+    // state to back up.
+    {
+        Database db;
+        QVERIFY(db.open(path, "comp", { kMigrations.first() }));
+    }
+
+    const QString backup = backupName(path, "comp", 1);
+    Database db2;
+    QVERIFY(db2.open(path, "comp", kMigrations));
+
+    // The live database migrated on; the backup holds the pre-migration
+    // state: only v1's log entry and version 1 recorded.
+    QCOMPARE(stepLog(path), QStringList({ "v1", "v2" }));
+    QVERIFY(QFile::exists(backup));
+    QCOMPARE(stepLog(backup), QStringList({ "v1" }));
+    QCOMPARE(versionOf(backup, "comp"), 1);
+}
+
+void DatabaseTest::backupNameCollisionsGetASuffix()
+{
+    const QString path = m_dir->path() + "/collision.db";
+    {
+        Database db;
+        QVERIFY(db.open(path, "comp", { kMigrations.first() }));
+    }
+
+    // Take the plain name first; the migration's backup must land on a
+    // suffixed one.
+    const QString taken = backupName(path, "comp", 1);
+    QVERIFY(QFile::copy(path, taken));
+
+    Database db2;
+    QVERIFY(db2.open(path, "comp", kMigrations));
+    QCOMPARE(stepLog(path), QStringList({ "v1", "v2" }));
+    // The suffix lands before the .bak: <stem>.1.bak (this Qt's
+    // QFileInfo::completeBaseName drops the directory, so chop the .bak).
+    const QString suffixed = taken.chopped(4) + QStringLiteral(".1.bak");
+    QVERIFY(QFile::exists(suffixed));
 }
 
 void DatabaseTest::inTransactionCommitsAndRollsBack()
