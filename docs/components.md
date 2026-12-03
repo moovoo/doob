@@ -31,6 +31,22 @@
   status column (see the playlist
   bullet) is derived from these plus `playingItem()`/`state()`. Every
   track start is counted via `MediaItemStore::registerPlay()`.
+  The **playback window** (`MediaItem::startMs`/`endMs` — identity,
+  see docs/persistence.md) travels with the item as-is (the driver's
+  `play` takes the full item): an optional capability of `AudioPlayer`
+  (`supportsPlaybackWindow()`, default false — a driver without it
+  plays the whole source from the top, a documented degradation that is
+  visible, not silent: the duration column shows the effective length
+  while the audio runs longer). The manager does not special-case the
+  window: it trusts the duration the driver reports (a windowed driver
+  reports the effective length), so the gapless arm — which fires in
+  the final seconds of `m_player->durationMs()` — lands at the window's
+  end with no change. Views and MPRIS show `effectiveDurationMs()`
+  (the window clamped by the source duration) as the length: the media
+  list model's duration column, a tooltip on a windowed row, and
+  MPRIS's `mpris:length`. The FFmpeg driver's implementation (offset
+  start, stop at the end, seek anchoring, the clamped duration, the
+  gapless refusal) is in docs/plugins.md.
 - **Volume**: `PlaybackManager` owns the level, the mute over it and
   the **boost**, as the registered settings `playback.volume` (0-100) /
   `playback.muted` / `playback.volume_boost` (0-200, 100 = no change;
@@ -171,24 +187,29 @@
   never item data: `itemAt()`/`currentItem()` resolve through
   `MediaItemStore::resolve()`, so an in-place metadata update is visible
   without any copy to refresh. Import:
-  `importSources(playlistId, sources, index = -1)` accepts local
-  files, provider-claimed sources and plain `http(s)` stream URLs, and is
+  `importSources(playlistId, entries, index = -1)` takes a batch of
+  `ImportEntry`s (trackmetadata.h: a source plus its playback window —
+  several entries may share one url; the url-only overload wraps whole
+  items) and accepts local files, provider-claimed sources and plain
+  `http(s)` stream URLs, and is
   **asynchronous and serialized** (mirrors the library's worker pattern —
   local tag reads of sources the store does not hold run on a worker
   thread; provider sources are fetched from their provider on the GUI
   thread, **sequentially at the import cursor** — each result advances
   the cursor, which starts the next fetch — so all reads resolve in
-  source order; plain stream URLs are built on the spot; sources the
-  store already holds are reused without a file read via `ensureItem`;
+  entry order; plain stream URLs are built on the spot; segments the
+  store already holds (same source **and window**) are reused without a
+  file read via `ensureItem` (a different window of a held source
+  creates its sibling item);
   a source whose provider vanishes before its fetch lands, **or whose
   fetch fails (an empty `TrackMeta`)**, contributes no row and no item
   — a re-add can retry it, and the import always finishes), inserts the
   rows in source order at `index` (a negative index appends, the default
   — each row lands at `index + landed`, so the block ends up exactly
   where the drop pointed, shifting `currentIndex` by the rows inserted
-  before it): re-importing a source the target already holds appends
-  another row, because a playlist may hold the same item any number of
-  times — each row writes through, and the finished import emits
+  before it): re-importing a segment the target already holds appends
+  another row (no new item), because a playlist may hold the same item
+  any number of times — each row writes through, and the finished import emits
   `importFinished(playlistId)`; `importing()` gates
   concurrent calls (a second one is refused with a `qWarning`).
 - The File menu's "Open..." import lands in the `import.target`
@@ -243,13 +264,17 @@
   A failed provider fetch (an empty `TrackMeta`) skips the source — no
   item is created (like the worker's missing-file path) — and the
   operation still finishes, so a broken provider degrades to missing
-  items instead of a stuck spinner. The `addFiles(sources, metadata)`
-  variant takes a `QHash<QString, TrackMeta>` of metadata the caller
-  already holds (the import wizard's review: the list's own listing, the
-  fetched metadata of the plain sources): a claimed source with provided
-  metadata is imported straight from it — synchronously, no provider
-  re-fetch — and a claimed source without it is fetched as usual (a
-  failed fetch skips it, as before).
+  items instead of a stuck spinner. The `addFiles(entries, metadata)`
+  variant takes a batch of `ImportEntry`s (the url-only overload wraps
+  whole items) plus a `QHash<QString, TrackMeta>` of metadata the caller
+  already holds, keyed by entry key (the import wizard's review: the
+  list's own listing, the fetched metadata of the plain sources): a
+  claimed source with provided metadata is imported straight from it —
+  synchronously, no provider re-fetch — and a claimed source without it
+  is fetched as usual (a failed fetch skips it, as before). Segments of
+  one local file share a single tag read: the entries are grouped by
+  url, the read runs once, and each awaiting segment lands as its own
+  item (the shared meta, the entry's window) when it completes.
   `readMetadata` is the read-only operation: it re-reads the tags of the
   given items' local files (worker thread) and hands the result — a
   `QHash<quint64, TrackMeta>` keyed by item id — to its `finished`
@@ -321,8 +346,9 @@
   urlimportdialog.{h,cpp}) —
   non-modal, single instance (a second trigger raises the open one),
   UI-only: it never touches the library, the widget connects its
-  `sourcesConfirmed(sources, metadata)` signal to
-  `LibraryManager::addFiles(sources, metadata)`. Stage 1 (input): one
+  `sourcesConfirmed(entries, metadata)` signal — a batch of
+  `ImportEntry`s (a source plus its playback window), the metadata keyed
+  by entry key — to `LibraryManager::addFiles(entries, metadata)`. Stage 1 (input): one
   URL per line, parsed with `QUrl::fromUserInput` — a URL stays a URL,
   an absolute local path becomes a `file:` URL; a parse that yields no
   source stays on the input stage. Stage 2 (working): the slow phase,
@@ -361,16 +387,31 @@
   in bulk (a small modal, empty fields keep the gathered value); the
   edits ride the confirmed metadata (an import reuses the store's
   item for a source it already holds, so an edit applies at
-  creation only). A list with nothing checked contributes nothing
+  creation only). A solo row offers "Split / Trim…" in the same menu
+  (`TrimSplitDialog`, trimsplitdialog.{h,cpp}): a modal over the
+  wizard that turns one source into N consecutive segments — a trim
+  (one segment: a start offset, an end time or "trim last X" computed
+  from the source's length; with an unknown length only the start is
+  offered) or a split (N ≥ 2 as an editable boundary table, a
+  consecutive partition of one chosen range — moving a cell moves the
+  shared boundary clamped into reach, add-after halves the selection,
+  remove merges into the previous, "split evenly" replaces the rows;
+  the first start and the last end are fixed). On OK (validated — a
+  bad field shows an error label) the row is replaced by N checked
+  rows: each carries its window in its entry (UserRole), inherits the
+  row's metadata (the source's full duration — the window never folds
+  into it; the row shows the effective length) and takes a suffixed
+  title ("title — k/N", editable per row; a trim keeps its title). A
+  list with nothing checked contributes nothing
   (the list
   link is not a source of its own); a cancel confirms nothing.
-  `ListExpander::apply` turns the checked set into the import batch:
-  each checked list contributes its checked videos in list order, the
-  checked plain sources as pasted, in batch order, deduped against
-  what came earlier. The checked sources' metadata rides back as the
-  `metadata` argument: the import uses it as-is (a source with provided
-  metadata is not fetched again — the only yt-dlp run for a list import
-  is the list expansion itself).
+  The review tree owns the selection and the window state: on Add, the
+  checked rows are collected in tree order (`checkedEntries` — the
+  first position of a repeated entry key wins), and the checked
+  entries' metadata rides back as the `metadata` argument, keyed by
+  entry key: the import uses it as-is (an entry with provided metadata
+  is not fetched again — the only yt-dlp run for a list import is the
+  list expansion itself).
 - Media view drag & drop: the **model** (`MediaListModel`) owns
   `mimeTypes`/`mimeData`/`dropMimeData` — MIME type
   `application/x-doob-media`, payload `{"ids": [...], "rows": [...],
@@ -407,10 +448,11 @@
   second `start()` would replace its in-progress flow); the playlist
   widgets import the files and ignore the URLs.
 - A playlist is a **sequence that may repeat items**: the item store is
-  unique by source (the `media_items.source` UNIQUE constraint; the
-  library is the subset of items with the `in_library` flag), but a
-  playlist may hold the same item any number of times, and no add path
-  dedups —
+  unique by segment — `(source, start_ms, end_ms)` (the composite UNIQUE
+  constraint; several segments of one source coexist as sibling items) —
+  and the library is the subset of items with the `in_library` flag.
+  A playlist may still hold the same item any number of times, and no
+  add path dedups —
   `addItems` (the library's double-click), `insertItems(Into)` (drag
   insertion) and `importSources` (file import) all append one row per
   entry, in order, so a source that repeats an item (an external playlist,

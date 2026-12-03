@@ -14,8 +14,11 @@ The files:
   `Settings::dbPath()`. Pre-migration backups sit next to it as
   `doob.db.<component>.v<version>-<yyyy-MM-dd>.bak` (see Schema
   migrations below).
-  - `items` (`MediaItemStore`, v2): the **single item universe** —
-    `media_items` (one row per item: `source TEXT UNIQUE`, an
+  - `items` (`MediaItemStore`, v3): the **single item universe** —
+    `media_items` (one row per item: `source TEXT NOT NULL` plus the
+    playback window's `start_ms` / `end_ms` (ms, default 0; both zero
+    is the whole source) under `UNIQUE (source, start_ms, end_ms)` —
+    several segments of one source coexist as sibling items — an
     `in_library` flag, all standard metadata fields, `kind`,
     `provider` (the id of the source provider that owns the item —
     empty for local files and plain stream URLs), `imported_at` /
@@ -521,10 +524,12 @@ session running without persistence is visible in the console. `Database::execSt
 and `Database::tableColumns` are the building blocks for steps (the latter
 scopes its `PRAGMA table_info` query — see the schema-lock gotcha in
 AGENTS.md).
-Both components are at v2 (items: the `item_artwork` side table;
-playlists: the explicit order plus the import bookkeeping) — those
-steps are the mechanism's first real migrations, and a legacy v1
-database is brought up by them on open.
+Items are at v3 (v2 added the `item_artwork` side table; v3 rebuilt
+`media_items` around the window: the two columns plus the composite
+unique key, existing rows copied with the window zeroed), playlists at
+v2 (the explicit order plus the import bookkeeping) — those steps are
+the mechanism's first real migrations, and a legacy v1 database is
+brought up by them on open.
 Adding a schema change: append a new `DatabaseMigration` to the
 component's list and add a test that crafts the previous version by hand.
 
@@ -534,9 +539,14 @@ with exactly one id from the store's counter (never persisted — load
 reserves past the stored max id). `MediaItemStore::resolve(id)` is the
 one lookup from id to `MediaItem`; playlists, views and playback resolve
 through it, so a dangling id (the store does not hold it) renders
-empty/invalid without dropping the row. `ensureItem(source, meta)` is the
-import primitive: a hit (any item for that source, library or not) is
-reused as-is (no file read, meta ignored); a miss creates a new item: an
+empty/invalid without dropping the row. The store's identity is the
+**segment**: `(source, startMs, endMs)` — the window is identity, not
+metadata (`findBySource` means the whole-source segment; `findSegment`
+looks one up exactly). `ensureItem(source, meta, startMs = 0,
+endMs = 0)` is the import primitive: a hit (an item for that source
+**and window**, library or not) is reused as-is (no file read, meta
+ignored); a miss creates a new item — a different window of a held
+source becomes a sibling item sharing the source: an
 existing local file (kind `Local`), a source a registered provider claims
 (kind `Plugin`, `provider` set to the claimant's id, the source stored in
 the claimant's **canonical form** — `canonicalUrl` strips the URL's
@@ -549,13 +559,17 @@ tags) of surrounding whitespace — tag values come from the wild — so
 every import path (files, providers, the playlist import, the
 metadata editors) stores clean fields; a whitespace-only title counts
 as empty (the file-name/host fallback applies).
-`setInLibrary(id, bool)` flips the flag, `updateItem(item)` replaces an
-item's metadata in place and
+`setWindow(id, startMs, endMs)` re-keys an item in place (the id is
+stable, so playlist references keep resolving; a collision with an
+existing segment is refused) and `setInLibrary(id, bool)` flips the
+flag — both emit the store's `itemChanged`. `updateItem(item)` replaces
+an item's metadata in place (the stored window rides through untouched
+— it is identity, not data; the source may still be replaced) and
 `registerPlay(id)` records one play (`playCount++`, `lastPlayedAt =
-now`) — all three emit the store's `itemChanged`, are owned by their
-users (the library flips flags, the metadata editors update items,
-`PlaybackManager::playItem()` is the sole play counter — the single
-choke point for every track start) and all write through. Load order in
+now`) — each is owned by its user (the library flips flags, the
+metadata editors update items, `PlaybackManager::playItem()` is the
+sole play counter — the single choke point for every track start) and
+all write through. Load order in
 `main.cpp`: `SettingsManager` (settings.json) → store → library (the
 membership mirror is built from the store's flags) → watcher →
 playlists; there is no save on quit (write-through).

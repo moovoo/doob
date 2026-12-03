@@ -1,6 +1,8 @@
 # Proposal: trim & split of a single source into multiple tracks
 
-Status: proposal (read-only investigation, no code changed).
+Status: implemented on `feature/trim-split` (the feature branch for this
+proposal; the design below is what landed — see docs/components.md,
+docs/persistence.md and docs/plugins.md for the running contracts).
 
 A pasted link is sometimes not one track — an "album" video is the whole
 record split by timecodes. The goal: when importing such a source (into the

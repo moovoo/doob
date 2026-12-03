@@ -129,7 +129,13 @@ and a cached track resolves to the same `file://` URL instantly
 cache/` and is kept at or below the `tubemusic.cache_max_mb` cap (default 512,
 the settings page's spinbox; the page also shows the current usage):
 after every download **and** every cache hit the least-recently-
-modified finished files are deleted until the cap fits.
+modified finished files are deleted until the cap fits. **Segments
+share the cache for free**: a split video's items are sibling segments
+of one canonical source, so every segment resolves to the same cached
+file (keyed by video id) and plays its own window of it — no extra
+download per segment. (An optional later refinement: yt-dlp's
+`--download-sections` could fetch only the window in `"download"`
+mode; v1 does not bother — the whole file is usually wanted anyway.)
 `plugins/spotify/` is the Spotify provider and playback driver: the
 Web Playback SDK runs in a separate `spotify-web` helper process (a
 QWebEngine page + a QWebChannel bridge; JSON lines over stdin/stdout,
@@ -269,6 +275,33 @@ is a **two-worker handoff into the one ring**:
   corpse's drain-wait ends there), and `finished` fires (the
   manager's early-armed no-op). Without a queued worker the boundary
   is the play-out's end (a stop + `finished`).
+- **The playback window** (`AudioPlayer::supportsPlaybackWindow`;
+  this driver reports true — the contract is in docs/components.md):
+  the item's window `[startMs, endMs)` is applied to the decode. `play`
+  starts the worker with `initialOffsetMs = startMs` (the initial-seek
+  drain re-anchors the segment — the position runs over the window
+  from 0) and `stopAtMs = endMs` (source-absolute; 0 = the container
+  end): the decode loop breaks once the decoded source time (the
+  packet's pts, rescaled like `doSeek`) reaches the stop point and
+  takes the **normal eos path** — the boundary accounting, the gate and
+  `framesWritten()` then treat the window's end exactly like a track's
+  end, and everything already in the ring is inside the window (a few
+  frames of overshoot are acceptable). Seek/pause anchoring: positions
+  are item-relative (over the window) but the worker's seek is
+  source-absolute — `setPositionMs` clamps to the effective length and
+  seeks to `startMs + position`, and the pause's re-decode anchors the
+  same way. Duration reporting: `durationChanged` / `durationMs()`
+  report the effective length (the window clamped by the container's
+  duration), so the slider, the manager's gapless arm and MPRIS work
+  on the window with no special-casing. **The gapless refusal**:
+  `queueNext` answers false for a next item with a non-zero start — a
+  gated worker may not initial-seek (its drain would take the *shared*
+  ring mid pre-roll) — and the manager's contract turns that into the
+  plain finished path: a gap at that one boundary, never a stuck state.
+  An end-only window (start 0) queues as usual — its gated decode stops
+  at the window's end and hands off there. The idempotency check
+  compares source **and** window (segments are sibling items of one
+  source).
 - **The play-out window** (the current decode is a corpse — its eos
   has fired, its tail plays out of the ring, the display already
   shows the armed item): a **seek** resolves the boundary at once
