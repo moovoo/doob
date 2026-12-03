@@ -70,6 +70,7 @@ public:
     void setBoost(float boost) override;
     bool supportsGapless() const override { return true; }
     bool queueNext(const MediaItem &item) override;
+    bool supportsPlaybackWindow() const override { return true; }
 
 private slots:
     void onOpened(int sampleRate, const QVariantMap &info);
@@ -107,11 +108,13 @@ private:
     // signal must not land on its successor); the worker's decodeError
     // is wired by its creator (play / freshWorker / startQueued).
     void wireWorker(DecodeWorker *worker);
-    // A fresh current worker decoding source from offsetMs (the
-    // re-decode of a corpse — the play-out window's seek / pause):
-    // retires the current one, starts it, anchors the position; the
-    // position's offset resets (the re-decoded stretch is the item's
-    // present one). The worker is nullptr when it cannot start.
+    // A fresh current worker decoding source from the item-relative
+    // position (the re-decode of a corpse — the play-out window's seek /
+    // pause): retires the current one, starts it at the window start +
+    // the position (still stopping at the window end), anchors the
+    // position; the position's offset resets (the re-decoded stretch is
+    // the item's present one). The worker is nullptr when it cannot
+    // start.
     DecodeWorker *freshWorker(const QUrl &source, qint64 offsetMs);
     // Starts the queued decode of item into the shared ring (the
     // gapless pre-roll); false — with decodeError emitted — when the
@@ -166,6 +169,12 @@ private:
     // The handoff clears it — the promoted item is the current, not
     // the queued one — so a resume after it re-decodes nothing.
     MediaItem m_queuedItem;
+    // The current item: its window anchors the position (the worker
+    // decodes from startMs, so positions run over it), the seek (source-
+    // absolute = window start + position) and the reported duration
+    // (the effective length). Set on play / the handoff, cleared on a
+    // stop.
+    MediaItem m_item;
     // The position's accounting. The boundary is a RING READ count
     // (the output's underrun silence is never counted, and a dropping
     // DSP processor cannot skew a read count): the current item's

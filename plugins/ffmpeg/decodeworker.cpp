@@ -76,7 +76,8 @@ DecodeWorker::~DecodeWorker()
 bool DecodeWorker::start(const QUrl &source, RingBuffer *ring, int targetRate,
                          int writerId,
                          const std::atomic<bool> *currentDone,
-                         size_t stagingFrames, qint64 initialOffsetMs)
+                         size_t stagingFrames, qint64 initialOffsetMs,
+                         qint64 stopAtMs)
 {
     m_source = source;
     m_ring = ring;
@@ -85,6 +86,7 @@ bool DecodeWorker::start(const QUrl &source, RingBuffer *ring, int targetRate,
     m_currentDone = currentDone;
     m_gated = currentDone != nullptr;
     m_initialOffsetMs = initialOffsetMs;
+    m_stopAtMs = stopAtMs;
     // The staging (the gated worker's private ring): as big as the
     // player asks — the player keeps it at the shared ring's capacity
     // (the boundary accounting's invariant, docs/plugins.md).
@@ -187,6 +189,15 @@ void DecodeWorker::decodeToEos()
                 exitCode = r;
             break;
         }
+        // The window's end: once the decoded source time reaches it,
+        // stop here — the normal eos path below treats it exactly like
+        // a track end (the boundary, gate and framesWritten() account
+        // it as one; everything already in the ring is inside the
+        // window). A few frames of overshoot are acceptable.
+        if (pastStopPoint(pkt)) {
+            av_packet_unref(pkt);
+            break;
+        }
         if (pkt->stream_index == m_audioStream
                 && sendPacket(pkt, frame, exitCode))
             break;
@@ -209,6 +220,18 @@ void DecodeWorker::decodeToEos()
             emit eos();
         }
     }
+}
+
+bool DecodeWorker::pastStopPoint(const AVPacket *pkt) const
+{
+    if (m_stopAtMs <= 0 || pkt->stream_index != m_audioStream)
+        return false;
+    const int64_t pts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+    if (pts == AV_NOPTS_VALUE)
+        return false;
+    const qint64 packetMs =
+        av_rescale_q(pts, AVRational{m_timeNum, m_timeDen}, AVRational{1, 1000});
+    return packetMs >= m_stopAtMs;
 }
 
 bool DecodeWorker::sendPacket(AVPacket *pkt, AVFrame *frame, int &exitCode)

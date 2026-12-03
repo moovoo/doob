@@ -78,6 +78,7 @@ private slots:
     void finishedAdvancingToDanglingItemStops();
     void autoAdvancePlaysNewTrackExactlyOnce();
     void gaplessArmQueuesTheNextTrack();
+    void windowedItemArmsAtTheWindowEnd();
     void gaplessBoundaryFinishedDoesNotDoubleAdvance();
     void gaplessNotArmedOutsideTheLead();
     void gaplessUnknownDurationDoesNotArm();
@@ -472,6 +473,36 @@ void PlaybackManagerTest::gaplessArmQueuesTheNextTrack()
     m_fake.triggerPosition(7500);
     QCOMPARE(m_fake.m_queueNextCount, 1);
     QCOMPARE(m_pl->currentIndex(), 1);
+}
+
+void PlaybackManagerTest::windowedItemArmsAtTheWindowEnd()
+{
+    // The manager is window-agnostic: it hands the whole item (the
+    // window included) to the driver and works on the duration the
+    // driver reports — for a windowed item that is the effective
+    // length, so the gapless arm fires at the window's end, not the
+    // source's.
+    fillPlaylist(2);
+    m_store->setWindow(1, 500, 1500);  // item 1 becomes a segment (id stable)
+    m_fake.m_supportsGapless = true;
+    m_pm->playCurrent();
+
+    // The driver got the item with its window.
+    QCOMPARE(m_fake.m_item.startMs, qint64(500));
+    QCOMPARE(m_fake.m_item.endMs, qint64(1500));
+
+    // The driver reports the effective length (the 1 s window).
+    m_fake.triggerDuration(1000);
+
+    // 700 ms into the 1 s window: inside the 3 s lead — the arm fires
+    // at the window's end.
+    QSignalSpy itemSpy(m_pm, &PlaybackManager::playingItemChanged);
+    m_fake.triggerPosition(700);
+    QCOMPARE(m_pl->currentIndex(), 1);
+    QCOMPARE(m_pm->playingItem().id, 2ULL);
+    QCOMPARE(m_fake.m_queueNextCount, 1);
+    QCOMPARE(m_fake.m_playCount, 1);
+    QCOMPARE(itemSpy.count(), 1);
 }
 
 void PlaybackManagerTest::gaplessBoundaryFinishedDoesNotDoubleAdvance()

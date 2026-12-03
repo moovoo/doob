@@ -27,12 +27,16 @@ void FFmpegPlayer::play(const MediaItem &item)
 
     // No parent: the worker moves to its own thread (a QObject with a
     // parent cannot), and this object owns it (deleted in stopPlayback
-    // once the thread is joined).
+    // once the thread is joined). The window anchors everything that
+    // follows: the decode starts at its start (the initial-seek drain
+    // re-anchors the segment) and stops at its end.
+    m_item = item;
     m_worker = new DecodeWorker;
     wireWorker(m_worker);
     connect(m_worker, &DecodeWorker::decodeError, this,
             &FFmpegPlayer::onDecodeError);
-    m_worker->start(item.source, &m_ring, kOutputRate, kCurrentWriterId);
+    m_worker->start(item.source, &m_ring, kOutputRate, kCurrentWriterId,
+                    nullptr, 0, item.startMs, item.endMs);
 
     // The new current is not done: the gate closes (a queued worker
     // started meanwhile stages until this decode's eos).
@@ -79,7 +83,7 @@ DecodeWorker *FFmpegPlayer::freshWorker(const QUrl &source, qint64 offsetMs)
     m_currentDone = false;
     m_offsetFrames = 0;  // the position runs from the re-decoded stretch
     if (!m_worker->start(source, &m_ring, kOutputRate, kCurrentWriterId,
-                         nullptr, 0, offsetMs)) {
+                         nullptr, 0, m_item.startMs + offsetMs, m_item.endMs)) {
         retireWorker(m_worker);
         m_worker = nullptr;
     }
@@ -98,7 +102,9 @@ void FFmpegPlayer::onOpened(int sampleRate, const QVariantMap &info)
     // source's real bitrate / rate / channels) — the player's own
     // streamInfo.
     emit streamInfo(info);
-    emit durationChanged(m_worker != nullptr ? m_worker->durationMs() : 0);
+    // The window's effective length (the container's for a whole item):
+    // the slider, the gapless arm and MPRIS all work on it.
+    emit durationChanged(durationMs());
 
     // The output is persistent (the gapless handoff's contract): it
     // comes up once per play session and survives the track boundary.
@@ -219,9 +225,10 @@ void FFmpegPlayer::pause()
     // the output has not pulled): rewind the worker to the position
     // and drop the ring, so the silence lands now and the resume starts
     // exactly at the pause point. The re-decoded worker is already at
-    // the point (its initial seek) — no second drain.
+    // the point (its initial seek) — no second drain. The live worker's
+    // seek is source-absolute: anchored by the window start.
     if (!redecoded)
-        m_worker->seekToMs(positionMs());
+        m_worker->seekToMs(m_item.startMs + positionMs());
     m_ringDrainReads = m_ring.drain();
     // The queued worker's buffered frames go with the drain; its decode
     // restarts from the top on the resume.
@@ -272,6 +279,7 @@ void FFmpegPlayer::stopPlayback()
     m_currentDone = false;  // no current: the gate is closed
     m_ringDrainReads = m_ring.drain();  // also clears the stop flag (next play)
     m_queuedItem = MediaItem();
+    m_item = MediaItem();
     m_boundaryReadsPending = false;
     m_offsetFrames = 0;
 }
@@ -301,14 +309,20 @@ qint64 FFmpegPlayer::positionMs() const
 
 qint64 FFmpegPlayer::durationMs() const
 {
-    return m_worker != nullptr ? m_worker->durationMs() : 0;
+    if (m_worker == nullptr)
+        return 0;
+    // The window's effective length (the container's for a whole item):
+    // the slider, the gapless arm and MPRIS all work on it.
+    return effectiveWindowMs(m_item.startMs, m_item.endMs,
+                             m_worker->durationMs());
 }
 
 void FFmpegPlayer::setPositionMs(qint64 positionMs)
 {
     if (m_worker == nullptr || m_rate == 0)
         return;
-    const qint64 maxMs = m_worker->durationMs();
+    // The window's effective length bounds the item-relative position.
+    const qint64 maxMs = durationMs();
     if (maxMs > 0)
         positionMs = qBound<qint64>(0, positionMs, maxMs - 1);
 
@@ -352,7 +366,9 @@ void FFmpegPlayer::setPositionMs(qint64 positionMs)
             return;
         return;
     }
-    m_worker->seekToMs(positionMs);
+    // The worker's seek is source-absolute: the item-relative position
+    // runs over the window, so it is anchored by the window start.
+    m_worker->seekToMs(m_item.startMs + positionMs);
 }
 
 bool FFmpegPlayer::queueNext(const MediaItem &item)
@@ -364,7 +380,11 @@ bool FFmpegPlayer::queueNext(const MediaItem &item)
     // really queued — the manager's boundary decision rests on it.
     if (m_worker == nullptr || item.source.isEmpty())
         return false;  // nothing playing: no handoff to arm
-    if (m_queued != nullptr && m_queued->source() == item.source)
+    // The window is part of the identity (several segments share one
+    // source): the idempotency check covers it, not the source alone.
+    if (m_queued != nullptr && m_queuedItem.source == item.source
+            && m_queuedItem.startMs == item.startMs
+            && m_queuedItem.endMs == item.endMs)
         return true;  // idempotent (the manager's re-queue after a seek)
     const QString scheme = item.source.scheme();
     if (scheme != QLatin1String("file") && scheme != QLatin1String("http")
@@ -373,6 +393,13 @@ bool FFmpegPlayer::queueNext(const MediaItem &item)
         // it (it is the playing item) and stops.
         emit errorOccurred(
             QStringLiteral("Unsupported source scheme “%1”").arg(scheme));
+        return false;
+    }
+    if (item.startMs != 0) {
+        // A gated worker may not initial-seek (its drain would take the
+        // shared ring mid pre-roll): a windowed next degrades to the
+        // plain finished path — a gap at that one boundary, never a
+        // stuck state.
         return false;
     }
     return startQueued(item);
@@ -404,8 +431,11 @@ bool FFmpegPlayer::startQueued(const MediaItem &item)
                 // playing until the manager's stop (onPlayerError).
                 emit errorOccurred(message);
             });
+    // The queued decode starts at the top (the gated invariant —
+    // queueNext refused a non-zero start) and stops at the window end:
+    // a tail-trimmed next hands off at its window, not its container.
     if (!m_queued->start(item.source, &m_ring, kOutputRate, kQueuedWriterId,
-                         &m_currentDone)) {
+                         &m_currentDone, 0, 0, item.endMs)) {
         killQueued();
         return false;
     }
@@ -471,10 +501,13 @@ void FFmpegPlayer::doHandoff()
     m_segStartReads = qMin(m_ring.framesRead(), m_boundaryReads);
     m_boundaryReadsPending = false;
 
+    // The promoted item is the current: its window anchors the position,
+    // the seeks and the reported duration from here on.
+    m_item = m_queuedItem;
     retireWorker(m_worker);
     m_worker = m_queued;
     m_queued = nullptr;
-    m_queuedItem = MediaItem();  // the promoted item is current now
+    m_queuedItem = MediaItem();
     // The promotion clears the gated flag: the promoted worker is the
     // current — a live one writes straight into the ring from here on
     // (a gate that closed on it would detour its mid-track frames to
@@ -501,10 +534,10 @@ void FFmpegPlayer::doHandoff()
         } else {
             wireWorker(m_worker);
         }
-        // The promoted item's container takes over the display's
+        // The promoted item's window takes over the display's
         // numbers; the tap and the position signals continue
         // unbroken (the output is the same).
-        emit durationChanged(m_worker->durationMs());
+        emit durationChanged(durationMs());
         emit streamInfo(m_worker->streamInfo());
     }
     emit finished();

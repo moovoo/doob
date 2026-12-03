@@ -40,6 +40,7 @@ private slots:
     void loopStatusMapping();
     void trackIdIsStableForTheItem();
     void metadataCarriesTheItemFields();
+    void windowedItemReportsTheEffectiveLength();
     void metadataDropsTheAbsentParts();
     void objectExposesThePlayerAndRootInterfaces();
     void thePlayerTracksTheManagerState();
@@ -248,6 +249,20 @@ void MprisTest::metadataCarriesTheItemFields()
     QCOMPARE(meta.value("mpris:artUrl").toString(),
              QString("file:///art/7.png"));
     QCOMPARE(meta.value("x:doob:provider").toString(), QString("fake"));
+}
+
+void MprisTest::windowedItemReportsTheEffectiveLength()
+{
+    // A windowed item reports the length it plays (the window, clamped
+    // by the source's duration) — not the source's full length.
+    MediaItem item = makeItem(8, "Windowed");
+    item.durationMs = 200000;
+    item.startMs = 50000;
+    item.endMs = 150000;
+
+    const QVariantMap meta = Mpris::metadataFor(item, QString());
+    // 150 s − 50 s = 100 s = 100_000_000 µs.
+    QCOMPARE(meta.value("mpris:length").toLongLong(), 100000000LL);
 }
 
 void MprisTest::metadataDropsTheAbsentParts()

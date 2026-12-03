@@ -26,6 +26,22 @@ QString formatNumberPair(int number, int total)
     return QString::number(number);
 }
 
+// The tooltip of a windowed row's duration cell: where in the source
+// the item plays (the end clamped by the source's length when known).
+QString windowTooltip(const MediaItem &item)
+{
+    // The window's end (clamped by the source's length when known).
+    qint64 end = item.endMs;
+    if (end <= 0 || (item.durationMs > 0 && end > item.durationMs))
+        end = item.durationMs;
+    if (end <= 0)
+        return QStringLiteral("Plays from %1 to the end of the source")
+            .arg(MediaListModel::formatDuration(item.startMs, true));
+    return QStringLiteral("Plays %1–%2 of the source")
+        .arg(MediaListModel::formatDuration(item.startMs, true),
+             MediaListModel::formatDuration(end, true));
+}
+
 // -1/0/1 for two numbers (this Qt has no qCompare — it was superseded by
 // the ordering-returning qCompareThreeWay).
 template <typename T>
@@ -216,7 +232,8 @@ QString MediaListModel::columnDisplay(const MediaItem &item, int column)
     case Year:
         return item.year > 0 ? QString::number(item.year) : QString();
     case Duration:
-        return formatDuration(item.durationMs);
+        // The window's effective length (the source's for a whole item).
+        return formatDuration(item.effectiveDurationMs());
     case Comment:
         return item.comment;
     case Bitrate:
@@ -488,6 +505,14 @@ QVariant MediaListModel::data(const QModelIndex &index, int role) const
     case Qt::DecorationRole:
         if (index.column() == Artwork)
             return artworkPixmapFor(id);
+        return {};
+    case Qt::ToolTipRole:
+        // The windowed row's duration cell: where in the source it plays.
+        if (index.column() == Duration) {
+            const MediaItem item = MediaItemStore::resolve(id);
+            if (item.hasWindow())
+                return windowTooltip(item);
+        }
         return {};
     case Qt::UserRole:
         return static_cast<qulonglong>(id);

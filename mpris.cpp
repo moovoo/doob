@@ -94,9 +94,10 @@ QVariantMap Mpris::metadataFor(const MediaItem &item, const QString &artUrl)
         meta.insert(QStringLiteral("dc:album"), item.album);
         meta.insert(QStringLiteral("xesam:album"), item.album);
     }
-    if (item.durationMs > 0)
+    // The window's effective length (the source's for a whole item).
+    if (item.effectiveDurationMs() > 0)
         meta.insert(QStringLiteral("mpris:length"),
-                    static_cast<qint64>(item.durationMs * 1000));
+                    item.effectiveDurationMs() * 1000);
     if (!artUrl.isEmpty())
         meta.insert(QStringLiteral("mpris:artUrl"), artUrl);
     if (!item.provider.isEmpty())
@@ -403,8 +404,10 @@ Mpris *MprisPlayer::mpris() const
 
 qint64 MprisPlayer::trackLengthUsec()
 {
+    // The window's effective length (the source's for a whole item).
     const MediaItem item = PlaybackManager::getInstance()->playingItem();
-    return item.durationMs > 0 ? static_cast<qint64>(item.durationMs * 1000) : 0;
+    return item.effectiveDurationMs() > 0
+        ? item.effectiveDurationMs() * 1000 : 0;
 }
 
 void MprisPlayer::Play()

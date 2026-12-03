@@ -61,10 +61,16 @@ public:
     // from the handoff on. A non-null currentDone with initialOffsetMs
     // > 0 is a caller bug (the gated worker's initial seek would drain
     // the shared ring mid pre-roll) — gated workers start at the top.
+    // stopAtMs: the decode stops once the decoded source time reaches
+    // it (source-absolute; 0 = run to the container end) and takes the
+    // normal eos path — the player's window end, which the boundary,
+    // gapless gate and framesWritten() accounting then treat exactly
+    // like a track end. A few frames of overshoot are acceptable.
     bool start(const QUrl &source, RingBuffer *ring, int targetRate,
                int writerId,
                const std::atomic<bool> *currentDone = nullptr,
-               size_t stagingFrames = 0, qint64 initialOffsetMs = 0);
+               size_t stagingFrames = 0, qint64 initialOffsetMs = 0,
+               qint64 stopAtMs = 0);
     // Clears the worker's gated flag (the player's promotion: the
     // worker is the current now and writes straight into the ring).
     void clearGated() { m_gated = false; }
@@ -111,6 +117,10 @@ signals:
 private:
     void runLoop();
     void decodeToEos();
+    // The window's end: true when the packet is at or past the stop
+    // point (rescaled like doSeek; a stream without timestamps — or no
+    // stop point — never trips it).
+    bool pastStopPoint(const AVPacket *pkt) const;
     bool openSource();
     // Sends the packet and pushes the decoded frames; true on a decode
     // failure (exitCode is set).
@@ -148,6 +158,10 @@ private:
     std::unique_ptr<RingBuffer> m_staging;
     std::vector<float> m_stageBuf;
     qint64 m_initialOffsetMs = 0;
+    // The decode's stop point (source-absolute ms; 0 = the container
+    // end) — set by start, checked against the packet's pts in
+    // decodeToEos.
+    qint64 m_stopAtMs = 0;
     QUrl m_source;
     int m_targetRate = 48000;
     AVFormatContext *m_fmt = nullptr;

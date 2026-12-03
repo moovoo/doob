@@ -67,6 +67,7 @@ class DecodeWorkerTest : public QObject
 private slots:
     void decodeToRing();
     void seekTruncates();
+    void stopAtEndsTheDecodeAtTheWindow();
     void missingFileIsAnError();
 
 private:
@@ -192,6 +193,41 @@ void DecodeWorkerTest::seekTruncates()
     // BACKWARD, so at most a little more).
     QVERIFY(total >= static_cast<size_t>(48000)
               && total <= static_cast<size_t>(50000));
+    worker->stop();
+    delete worker;
+}
+
+void DecodeWorkerTest::stopAtEndsTheDecodeAtTheWindow()
+{
+    // A stop point (source-absolute) ends the decode there — the
+    // normal eos path, the ring holding only the window's audio.
+    const QString path = makeToneFile("tone_stopat.wav");  // two seconds
+    RingBuffer ring{static_cast<size_t>(48000) * 4};
+    DecodeWorker *worker = new DecodeWorker;
+    QSignalSpy eosSpy(worker, &DecodeWorker::eos);
+
+    QVERIFY(worker->start(QUrl::fromLocalFile(path), &ring, kTargetRate, 0,
+                          nullptr, 0, 0, 1000));
+    int waited = 0;
+    while (eosSpy.count() == 0 && waited < 10000) {
+        QTest::qWait(10);
+        waited += 10;
+    }
+    QCOMPARE(eosSpy.count(), 1);
+    QVERIFY(worker->eosSeen());
+
+    QVector<float> buf(2048);
+    size_t total = 0;
+    size_t got = 0;
+    do {
+        got = ring.read(buf.data(), 1024);
+        total += got;
+    } while (got > 0);
+    // ~1 s of audio: the window, not the whole two-second file (a few
+    // frames of overshoot are acceptable).
+    QVERIFY(total >= static_cast<size_t>(47000)
+              && total <= static_cast<size_t>(50000));
+    QCOMPARE(worker->framesWritten(), static_cast<qint64>(total));
     worker->stop();
     delete worker;
 }

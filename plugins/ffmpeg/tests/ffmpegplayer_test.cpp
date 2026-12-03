@@ -295,6 +295,8 @@ private slots:
     void gaplessSeekDuringPlayOut();
     void gaplessPauseDuringPlayOut();
     void gaplessQueueNextReportsItsAnswer();
+    void windowedPlayCoversTheWindowOnly();
+    void queueNextRefusesAWindowedStart();
 
 private:
     QString makeToneFile(const QString &name, int seconds,
@@ -1276,6 +1278,85 @@ void FFmpegPlayerTest::gaplessQueueNextReportsItsAnswer()
 
     player.stop();
     QCOMPARE(player.queueNext(itemA), false);  // stopped
+}
+
+void FFmpegPlayerTest::windowedPlayCoversTheWindowOnly()
+{
+    // A window [500, 1500) of a two-second source: the reported
+    // duration is the effective length, the position runs over the
+    // window from ~0, and finished lands at the window's end — not
+    // the container's.
+    const QString path = makeToneFile("tone_windowed.wav", 2);
+    TestPlayer player;
+    MediaItem item;
+    item.source = QUrl::fromLocalFile(path);
+    item.startMs = 500;
+    item.endMs = 1500;
+
+    QSignalSpy finished(&player, &AudioPlayer::finished);
+    player.play(item);
+
+    // The duration is the window's effective length.
+    int waited = 0;
+    while (player.durationMs() == 0 && waited < 5000) {
+        QTest::qWait(10);
+        waited += 10;
+    }
+    QCOMPARE(player.durationMs(), qint64(1000));
+
+    // The position runs over the window from ~0 (not from the
+    // source's top, not from the offset).
+    waited = 0;
+    while (player.positionMs() < 200 && waited < 5000) {
+        QTest::qWait(10);
+        waited += 10;
+    }
+    if (player.positionMs() == 0)
+        QSKIP("no audio output in this environment");
+
+    // The playback ends at the window's end: the position climbs to
+    // the effective length (a few frames of overshoot are acceptable).
+    qint64 last = 0;
+    waited = 0;
+    while (finished.count() == 0 && waited < 15000) {
+        last = player.positionMs();
+        QTest::qWait(10);
+        waited += 10;
+    }
+    QCOMPARE(finished.count(), 1);
+    QVERIFY(last >= 900 && last <= 1200);
+}
+
+void FFmpegPlayerTest::queueNextRefusesAWindowedStart()
+{
+    // A next item that starts inside its source cannot be queued (a
+    // gated worker may not initial-seek) — the plain finished path
+    // plays it after a gap. An end-only window (start at the top)
+    // queues as usual: it hands off at its window, not its container.
+    const QString pathA = makeToneFile("tone_qnwin_a.wav", 2);
+    TestPlayer player;
+    MediaItem itemA;
+    itemA.source = QUrl::fromLocalFile(pathA);
+
+    player.play(itemA);
+    int waited = 0;
+    while (player.positionMs() < 300 && waited < 5000) {
+        QTest::qWait(10);
+        waited += 10;
+    }
+    if (player.positionMs() == 0)
+        QSKIP("no audio output in this environment");
+
+    MediaItem windowed = itemA;
+    windowed.startMs = 500;
+    QCOMPARE(player.queueNext(windowed), false);
+
+    MediaItem tailTrimmed = itemA;
+    tailTrimmed.endMs = 1500;
+    QCOMPARE(player.queueNext(tailTrimmed), true);
+    QCOMPARE(player.queueNext(tailTrimmed), true);  // idempotent
+
+    player.stop();
 }
 
 } // namespace

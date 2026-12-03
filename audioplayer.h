@@ -100,6 +100,12 @@ public:
         Q_UNUSED(item);
         return false;
     }
+    // The playback window (MediaItem::startMs/endMs): a driver with it
+    // starts at the window and stops at its end; one without keeps the
+    // default and plays the whole source from the top (the documented
+    // degradation — visible, not silent: the row's duration column shows
+    // the effective length while the audio runs longer).
+    virtual bool supportsPlaybackWindow() const { return false; }
 
 signals:
     void finished();
