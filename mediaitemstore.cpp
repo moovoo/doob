@@ -70,6 +70,11 @@ const QStringList kV1ItemsStatements = {
     // indexes; they prepare SQL-side filtering (e.g. a future query
     // language or a tree view that groups by artist/album) on large
     // libraries.
+};
+
+// The media_items indexes (v1's list, re-created by the v3 rebuild —
+// dropping the old table drops its indexes).
+const QStringList kItemsIndexes = {
     QStringLiteral("CREATE INDEX IF NOT EXISTS idx_items_title ON media_items (title)"),
     QStringLiteral("CREATE INDEX IF NOT EXISTS idx_items_artist ON media_items (artist)"),
     QStringLiteral("CREATE INDEX IF NOT EXISTS idx_items_album ON media_items (album)"),
@@ -85,7 +90,9 @@ const QStringList kV1ItemsStatements = {
 
 const QList<DatabaseMigration> kItemsMigrations = {
     { 1, [](QSqlDatabase &db) {
-        return Database::execStatements(db, kV1ItemsStatements);
+        QStringList statements = kV1ItemsStatements;
+        statements += kItemsIndexes;
+        return Database::execStatements(db, statements);
     }, },
     // v2: the artwork side table. One row per item (the blob is the
     // item's cover; an item shows one image). The cascade is documented
@@ -101,6 +108,64 @@ const QList<DatabaseMigration> kItemsMigrations = {
                 "mime TEXT NOT NULL, "
                 "data BLOB NOT NULL)"),
         });
+    }, },
+    // v3: the item's identity gains the playback window — (source,
+    // start_ms, end_ms) instead of source alone. SQLite cannot drop a
+    // table constraint in place, so the step rebuilds the table inside
+    // its own transaction (the mechanism's contract: a failed step rolls
+    // back completely and retries on the next open): create the new shape,
+    // copy the rows (their window is the whole source), drop the old
+    // table, rename, re-create the indexes.
+    { 3, [](QSqlDatabase &db) {
+        if (!Database::execStatements(db, {
+            QStringLiteral(
+                "CREATE TABLE media_items_v3 ("
+                "id INTEGER PRIMARY KEY, "
+                "source TEXT NOT NULL, "
+                "start_ms INTEGER NOT NULL DEFAULT 0, "
+                "end_ms INTEGER NOT NULL DEFAULT 0, "
+                "in_library INTEGER NOT NULL DEFAULT 0, "
+                "kind INTEGER NOT NULL DEFAULT 0, "
+                "title TEXT NOT NULL DEFAULT '', "
+                "artist TEXT NOT NULL DEFAULT '', "
+                "album TEXT NOT NULL DEFAULT '', "
+                "album_artist TEXT NOT NULL DEFAULT '', "
+                "composer TEXT NOT NULL DEFAULT '', "
+                "genre TEXT NOT NULL DEFAULT '', "
+                "comment TEXT NOT NULL DEFAULT '', "
+                "track_number INTEGER NOT NULL DEFAULT 0, "
+                "track_total INTEGER NOT NULL DEFAULT 0, "
+                "disc_number INTEGER NOT NULL DEFAULT 0, "
+                "disc_total INTEGER NOT NULL DEFAULT 0, "
+                "year INTEGER NOT NULL DEFAULT 0, "
+                "duration_ms INTEGER NOT NULL DEFAULT 0, "
+                "bitrate INTEGER NOT NULL DEFAULT 0, "
+                "sample_rate INTEGER NOT NULL DEFAULT 0, "
+                "channels INTEGER NOT NULL DEFAULT 0, "
+                "provider TEXT NOT NULL DEFAULT '', "
+                "imported_at INTEGER NOT NULL DEFAULT 0, "
+                "last_played_at INTEGER NOT NULL DEFAULT 0, "
+                "play_count INTEGER NOT NULL DEFAULT 0, "
+                "metadata_json TEXT NOT NULL DEFAULT '{}', "
+                "UNIQUE (source, start_ms, end_ms))"),
+            QStringLiteral(
+                "INSERT INTO media_items_v3 (id, source, start_ms, end_ms, "
+                "in_library, kind, title, artist, album, album_artist, composer, "
+                "genre, comment, track_number, track_total, disc_number, disc_total, "
+                "year, duration_ms, bitrate, sample_rate, channels, provider, "
+                "imported_at, last_played_at, play_count, metadata_json) "
+                "SELECT id, source, 0, 0, in_library, kind, title, artist, album, "
+                "album_artist, composer, genre, comment, track_number, track_total, "
+                "disc_number, disc_total, year, duration_ms, bitrate, sample_rate, "
+                "channels, provider, imported_at, last_played_at, play_count, "
+                "metadata_json FROM media_items"),
+            QStringLiteral("DROP TABLE media_items"),
+            QStringLiteral("ALTER TABLE media_items_v3 RENAME TO media_items"),
+        }))
+            return false;
+        // The indexes died with the old table: re-create them on the
+        // renamed one.
+        return Database::execStatements(db, kItemsIndexes);
     }, },
 };
 
@@ -141,37 +206,40 @@ QDateTime fromEpochMs(qint64 ms)
                    : QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::utc());
 }
 
-// The 24 metadata fields of media_items (not the id) in table order —
-// the one C++ list of the field set; the DDL and the SQL statements name
-// the same columns, and these two helpers are where the C++<->column
-// mapping lives (insert and update bind through it, load reads through
-// it). Adding a metadata column: the DDL, the statements and these.
+// The 26 fields of media_items (not the id) in table order — the one C++
+// list of the field set; the DDL and the SQL statements name the same
+// columns, and these two helpers are where the C++<->column mapping lives
+// (insert and update bind through it, load reads through it). Adding a
+// column: the DDL, the statements and these. The window's two fields sit
+// next to the source — together they are the item's identity.
 void bindItemFields(QSqlQuery &q, const MediaItem &item, int start)
 {
     q.bindValue(start + 0, Database::nonNull(item.source.toString()));
-    q.bindValue(start + 1, item.inLibrary);
-    q.bindValue(start + 2, static_cast<int>(item.kind));
-    q.bindValue(start + 3, Database::nonNull(item.title));
-    q.bindValue(start + 4, Database::nonNull(item.artist));
-    q.bindValue(start + 5, Database::nonNull(item.album));
-    q.bindValue(start + 6, Database::nonNull(item.albumArtist));
-    q.bindValue(start + 7, Database::nonNull(item.composer));
-    q.bindValue(start + 8, Database::nonNull(item.genre));
-    q.bindValue(start + 9, Database::nonNull(item.comment));
-    q.bindValue(start + 10, item.trackNumber);
-    q.bindValue(start + 11, item.trackTotal);
-    q.bindValue(start + 12, item.discNumber);
-    q.bindValue(start + 13, item.discTotal);
-    q.bindValue(start + 14, item.year);
-    q.bindValue(start + 15, item.durationMs);
-    q.bindValue(start + 16, item.bitrate);
-    q.bindValue(start + 17, item.sampleRate);
-    q.bindValue(start + 18, item.channels);
-    q.bindValue(start + 19, Database::nonNull(item.provider));
-    q.bindValue(start + 20, toEpochMs(item.importedAt));
-    q.bindValue(start + 21, toEpochMs(item.lastPlayedAt));
-    q.bindValue(start + 22, item.playCount);
-    q.bindValue(start + 23, extraToJson(item.extra));
+    q.bindValue(start + 1, item.startMs);
+    q.bindValue(start + 2, item.endMs);
+    q.bindValue(start + 3, item.inLibrary);
+    q.bindValue(start + 4, static_cast<int>(item.kind));
+    q.bindValue(start + 5, Database::nonNull(item.title));
+    q.bindValue(start + 6, Database::nonNull(item.artist));
+    q.bindValue(start + 7, Database::nonNull(item.album));
+    q.bindValue(start + 8, Database::nonNull(item.albumArtist));
+    q.bindValue(start + 9, Database::nonNull(item.composer));
+    q.bindValue(start + 10, Database::nonNull(item.genre));
+    q.bindValue(start + 11, Database::nonNull(item.comment));
+    q.bindValue(start + 12, item.trackNumber);
+    q.bindValue(start + 13, item.trackTotal);
+    q.bindValue(start + 14, item.discNumber);
+    q.bindValue(start + 15, item.discTotal);
+    q.bindValue(start + 16, item.year);
+    q.bindValue(start + 17, item.durationMs);
+    q.bindValue(start + 18, item.bitrate);
+    q.bindValue(start + 19, item.sampleRate);
+    q.bindValue(start + 20, item.channels);
+    q.bindValue(start + 21, Database::nonNull(item.provider));
+    q.bindValue(start + 22, toEpochMs(item.importedAt));
+    q.bindValue(start + 23, toEpochMs(item.lastPlayedAt));
+    q.bindValue(start + 24, item.playCount);
+    q.bindValue(start + 25, extraToJson(item.extra));
 }
 
 // The row a SELECT over the whole media_items table (id first, then the
@@ -181,29 +249,31 @@ MediaItem readItem(QSqlQuery &q)
     MediaItem item;
     item.id = q.value(0).toULongLong();
     item.source = QUrl(q.value(1).toString());
-    item.inLibrary = q.value(2).toBool();
-    item.kind = static_cast<MediaItem::Kind>(q.value(3).toInt());
-    item.title = q.value(4).toString();
-    item.artist = q.value(5).toString();
-    item.album = q.value(6).toString();
-    item.albumArtist = q.value(7).toString();
-    item.composer = q.value(8).toString();
-    item.genre = q.value(9).toString();
-    item.comment = q.value(10).toString();
-    item.trackNumber = q.value(11).toInt();
-    item.trackTotal = q.value(12).toInt();
-    item.discNumber = q.value(13).toInt();
-    item.discTotal = q.value(14).toInt();
-    item.year = q.value(15).toInt();
-    item.durationMs = q.value(16).toLongLong();
-    item.bitrate = q.value(17).toInt();
-    item.sampleRate = q.value(18).toInt();
-    item.channels = q.value(19).toInt();
-    item.provider = q.value(20).toString();
-    item.importedAt = fromEpochMs(q.value(21).toLongLong());
-    item.lastPlayedAt = fromEpochMs(q.value(22).toLongLong());
-    item.playCount = q.value(23).toULongLong();
-    item.extra = extraFromJson(q.value(24).toString());
+    item.startMs = q.value(2).toLongLong();
+    item.endMs = q.value(3).toLongLong();
+    item.inLibrary = q.value(4).toBool();
+    item.kind = static_cast<MediaItem::Kind>(q.value(5).toInt());
+    item.title = q.value(6).toString();
+    item.artist = q.value(7).toString();
+    item.album = q.value(8).toString();
+    item.albumArtist = q.value(9).toString();
+    item.composer = q.value(10).toString();
+    item.genre = q.value(11).toString();
+    item.comment = q.value(12).toString();
+    item.trackNumber = q.value(13).toInt();
+    item.trackTotal = q.value(14).toInt();
+    item.discNumber = q.value(15).toInt();
+    item.discTotal = q.value(16).toInt();
+    item.year = q.value(17).toInt();
+    item.durationMs = q.value(18).toLongLong();
+    item.bitrate = q.value(19).toInt();
+    item.sampleRate = q.value(20).toInt();
+    item.channels = q.value(21).toInt();
+    item.provider = q.value(22).toString();
+    item.importedAt = fromEpochMs(q.value(23).toLongLong());
+    item.lastPlayedAt = fromEpochMs(q.value(24).toLongLong());
+    item.playCount = q.value(25).toULongLong();
+    item.extra = extraFromJson(q.value(26).toString());
     return item;
 }
 
@@ -264,7 +334,10 @@ bool MediaItemStore::insert(MediaItem &item)
 
     if (m_items.contains(item.id))
         return false;
-    const QString key = item.source.toString();
+    // The identity is the source plus the window: a sibling segment of
+    // an already-held source is a different item, a repeat of the same
+    // segment is not.
+    const QString key = segmentKey(item.source, item.startMs, item.endMs);
     if (m_bySource.contains(key))
         return false;
 
@@ -289,13 +362,13 @@ bool MediaItemStore::remove(quint64 id)
     // take() removes the entry and hands over the value: the copy must
     // survive a failed persist, when the item is restored.
     const MediaItem old = m_items.take(id);
-    m_bySource.remove(old.source.toString());
+    m_bySource.remove(segmentKey(old.source, old.startMs, old.endMs));
     const bool hadArt = m_artworkIds.remove(id);
     if (!persistInTransaction([id](QSqlDatabase &db) {
             return applyDelete(db, id);
         })) {
         m_items.insert(old.id, old);
-        m_bySource.insert(old.source.toString(), old.id);
+        m_bySource.insert(segmentKey(old.source, old.startMs, old.endMs), old.id);
         if (hadArt)
             m_artworkIds.insert(id);
         return false;
@@ -325,15 +398,23 @@ MediaItem MediaItemStore::item(quint64 id) const
 
 MediaItem MediaItemStore::findBySource(const QUrl &source) const
 {
-    const quint64 id = m_bySource.value(normalizedSource(source).toString(), 0);
+    return findSegment(source, 0, 0);
+}
+
+MediaItem MediaItemStore::findSegment(const QUrl &source, qint64 startMs,
+                                      qint64 endMs) const
+{
+    const QString key = segmentKey(normalizedSource(source), startMs, endMs);
+    const quint64 id = m_bySource.value(key, 0);
     return id != 0 ? m_items.value(id) : MediaItem();
 }
 
-MediaItem MediaItemStore::ensureItem(const QUrl &source, const TrackMeta &meta)
+MediaItem MediaItemStore::ensureItem(const QUrl &source, const TrackMeta &meta,
+                                     qint64 startMs, qint64 endMs)
 {
     // Already imported (library or standalone): returned as-is (no new id,
-    // no metadata refresh).
-    MediaItem stored = findBySource(source);
+    // no metadata refresh) — a re-import of the same segment stays put.
+    MediaItem stored = findSegment(source, startMs, endMs);
     if (stored.isValid())
         return stored;
 
@@ -350,16 +431,21 @@ MediaItem MediaItemStore::ensureItem(const QUrl &source, const TrackMeta &meta)
         if (!meta.artData.isEmpty())
             setArtwork(item.id, meta.artMime, meta.artData);
     };
+    const auto makeItem = [&](MediaItem::Kind kind) {
+        MediaItem item = mediaItemFromMeta(allocateId(), c.url, meta, kind);
+        item.startMs = startMs;
+        item.endMs = endMs;
+        return item;
+    };
     if (c.kind == SourceManager::SourceKind::Local) {
-        MediaItem item = mediaItemFromMeta(allocateId(), c.url, meta);
+        MediaItem item = makeItem(MediaItem::Local);
         if (!insert(item))
             return {};
         storeArt(item);
         return item;
     }
     if (c.kind == SourceManager::SourceKind::Provider) {
-        MediaItem item = mediaItemFromMeta(allocateId(), c.url, meta,
-                                           MediaItem::Plugin);
+        MediaItem item = makeItem(MediaItem::Plugin);
         item.provider = c.provider->id();
         if (!insert(item))
             return {};
@@ -367,14 +453,62 @@ MediaItem MediaItemStore::ensureItem(const QUrl &source, const TrackMeta &meta)
         return item;
     }
     if (c.kind == SourceManager::SourceKind::Remote) {
-        MediaItem item = mediaItemFromMeta(allocateId(), c.url, meta,
-                                           MediaItem::Remote);
+        MediaItem item = makeItem(MediaItem::Remote);
         if (!insert(item))
             return {};
         storeArt(item);
         return item;
     }
     return {};
+}
+
+bool MediaItemStore::setWindow(quint64 id, qint64 startMs, qint64 endMs)
+{
+    auto it = m_items.find(id);
+    if (it == m_items.end())
+        return false;
+    const MediaItem old = it.value();
+    if (old.startMs == startMs && old.endMs == endMs)
+        return true;  // the window is already the item's: idempotent no-op
+    // The new key must be free: a collision would re-key onto an existing
+    // segment.
+    const QString newKey = segmentKey(old.source, startMs, endMs);
+    if (m_bySource.contains(newKey))
+        return false;
+    it.value().startMs = startMs;
+    it.value().endMs = endMs;
+    m_bySource.remove(segmentKey(old.source, old.startMs, old.endMs));
+    m_bySource.insert(newKey, id);
+    // One transaction moves the row to its new key (the id is stable —
+    // every playlist reference keeps resolving).
+    if (!persistInTransaction([&](QSqlDatabase &db) {
+            QSqlQuery q(db);
+            q.prepare(QStringLiteral(
+                "UPDATE media_items SET start_ms = ?, end_ms = ? "
+                "WHERE id = ?"));
+            q.bindValue(0, startMs);
+            q.bindValue(1, endMs);
+            q.bindValue(2, id);
+            if (!q.exec()) {
+                qWarning("MediaItemStore::setWindow: %s",
+                         qPrintable(q.lastError().text()));
+                return false;
+            }
+            return true;
+        })) {
+        // The persist failed: roll the memory re-key back so the two
+        // never drift.
+        it = m_items.find(id);
+        if (it != m_items.end()) {
+            it.value().startMs = old.startMs;
+            it.value().endMs = old.endMs;
+        }
+        m_bySource.remove(newKey);
+        m_bySource.insert(segmentKey(old.source, old.startMs, old.endMs), id);
+        return false;
+    }
+    emit itemChanged(it.value());
+    return true;
 }
 
 bool MediaItemStore::setInLibrary(quint64 id, bool inLibrary)
@@ -411,16 +545,23 @@ bool MediaItemStore::updateItem(const MediaItem &item)
     if (it == m_items.end())
         return false;
     const MediaItem old = it.value();
-    it.value() = item;
-    if (!persistInTransaction([&item](QSqlDatabase &db) {
-            return applyUpdate(db, item);
+    // The window is identity, not metadata: the stored values ride
+    // through a replacement (the window moves only through setWindow —
+    // a caller that built its copy without knowing about windows would
+    // otherwise silently re-key the item onto another segment).
+    MediaItem updated = item;
+    updated.startMs = old.startMs;
+    updated.endMs = old.endMs;
+    it.value() = updated;
+    if (!persistInTransaction([&updated](QSqlDatabase &db) {
+            return applyUpdate(db, updated);
         })) {
         it = m_items.find(item.id);
         if (it != m_items.end())
             it.value() = old;
         return false;
     }
-    emit itemChanged(item);
+    emit itemChanged(updated);
     return true;
 }
 
@@ -572,11 +713,11 @@ bool MediaItemStore::applyInsert(QSqlDatabase &db, const MediaItem &item)
 {
     QSqlQuery q(db);
     q.prepare(QStringLiteral(
-        "INSERT INTO media_items (id, source, in_library, kind, title, artist, "
-        "album, album_artist, composer, genre, comment, track_number, track_total, "
-        "disc_number, disc_total, year, duration_ms, bitrate, sample_rate, channels, "
-        "provider, imported_at, last_played_at, play_count, metadata_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        "INSERT INTO media_items (id, source, start_ms, end_ms, in_library, kind, "
+        "title, artist, album, album_artist, composer, genre, comment, track_number, "
+        "track_total, disc_number, disc_total, year, duration_ms, bitrate, sample_rate, "
+        "channels, provider, imported_at, last_played_at, play_count, metadata_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
     q.bindValue(0, item.id);
     bindItemFields(q, item, 1);
     if (!q.exec()) {
@@ -607,15 +748,15 @@ bool MediaItemStore::applyUpdate(QSqlDatabase &db, const MediaItem &item)
 {
     QSqlQuery q(db);
     q.prepare(QStringLiteral(
-        "UPDATE media_items SET source = ?, in_library = ?, kind = ?, "
-        "title = ?, artist = ?, album = ?, album_artist = ?, composer = ?, "
-        "genre = ?, comment = ?, track_number = ?, track_total = ?, "
-        "disc_number = ?, disc_total = ?, year = ?, duration_ms = ?, "
-        "bitrate = ?, sample_rate = ?, channels = ?, provider = ?, "
-        "imported_at = ?, last_played_at = ?, play_count = ?, metadata_json = ? "
-        "WHERE id = ?"));
+        "UPDATE media_items SET source = ?, start_ms = ?, end_ms = ?, "
+        "in_library = ?, kind = ?, title = ?, artist = ?, album = ?, "
+        "album_artist = ?, composer = ?, genre = ?, comment = ?, "
+        "track_number = ?, track_total = ?, disc_number = ?, disc_total = ?, "
+        "year = ?, duration_ms = ?, bitrate = ?, sample_rate = ?, channels = ?, "
+        "provider = ?, imported_at = ?, last_played_at = ?, play_count = ?, "
+        "metadata_json = ? WHERE id = ?"));
     bindItemFields(q, item, 0);
-    q.bindValue(24, item.id);
+    q.bindValue(26, item.id);
     if (!q.exec()) {
         qWarning("MediaItemStore::applyUpdate: %s",
                  qPrintable(q.lastError().text()));
@@ -743,15 +884,16 @@ void MediaItemStore::load()
 
     QSqlQuery q(db);
     q.exec(QStringLiteral(
-        "SELECT id, source, in_library, kind, title, artist, album, album_artist, "
-        "composer, genre, comment, track_number, track_total, disc_number, "
-        "disc_total, year, duration_ms, bitrate, sample_rate, channels, "
+        "SELECT id, source, start_ms, end_ms, in_library, kind, title, artist, "
+        "album, album_artist, composer, genre, comment, track_number, track_total, "
+        "disc_number, disc_total, year, duration_ms, bitrate, sample_rate, channels, "
         "provider, imported_at, last_played_at, play_count, "
         "metadata_json FROM media_items ORDER BY id"));
     while (q.next()) {
         const MediaItem item = readItem(q);
         m_items.insert(item.id, item);
-        m_bySource.insert(item.source.toString(), item.id);
+        m_bySource.insert(segmentKey(item.source, item.startMs, item.endMs),
+                          item.id);
         maxId = qMax(maxId, item.id);
     }
 

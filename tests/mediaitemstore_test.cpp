@@ -91,7 +91,14 @@ private slots:
     void savePrunesArtworkOfPrunedItems();
     void ensureItemStoresArtForNewItem();
     void ensureItemKeepsStoredArtOnSourceHit();
+    void segmentsOfOneSourceCoexist();
+    void insertRejectsDuplicateSegment();
+    void ensureItemWindowReusesAndCreatesSiblings();
+    void setWindowRekeysInPlace();
+    void setWindowRefusesCollisionAndUnknownId();
+    void updateItemKeepsStoredWindow();
     void v1DatabaseMigratesToV2();
+    void v2DatabaseMigratesToV3();
 
 private:
     MediaItem makeItem(const QString &title, const QString &file);
@@ -963,6 +970,182 @@ void MediaItemStoreTest::ensureItemKeepsStoredArtOnSourceHit()
     QCOMPARE(data, QByteArray("stored"));
 }
 
+void MediaItemStoreTest::segmentsOfOneSourceCoexist()
+{
+    const QUrl source = makeTempFile("album.mp3");
+    MediaItem whole = makeItem("Whole", "album.mp3");
+    whole.source = source;
+    QVERIFY(m_store->insert(whole));
+
+    MediaItem first = makeItem("First", "album.mp3");
+    first.source = source;
+    first.startMs = 0;
+    first.endMs = 60000;
+    QVERIFY(m_store->insert(first));
+
+    MediaItem second = makeItem("Second", "album.mp3");
+    second.source = source;
+    second.startMs = 60000;
+    // endMs 0 = to the end of the source.
+    QVERIFY(m_store->insert(second));
+
+    QCOMPARE(m_store->count(), 3);
+    // The whole-item lookup answers only the [0, 0) segment.
+    const MediaItem foundWhole = m_store->findBySource(source);
+    QCOMPARE(foundWhole.id, whole.id);
+    QCOMPARE(foundWhole.startMs, qint64(0));
+    QCOMPARE(foundWhole.endMs, qint64(0));
+    QCOMPARE(m_store->findSegment(source, 0, 60000).id, first.id);
+    QCOMPARE(m_store->findSegment(source, 60000, 0).id, second.id);
+    // A window nobody imported is a miss.
+    QVERIFY(!m_store->findSegment(source, 30000, 60000).isValid());
+}
+
+void MediaItemStoreTest::insertRejectsDuplicateSegment()
+{
+    const QUrl source = makeTempFile("album.mp3");
+    MediaItem first = makeItem("First", "album.mp3");
+    first.source = source;
+    first.startMs = 1000;
+    first.endMs = 2000;
+    QVERIFY(m_store->insert(first));
+
+    // The same (source, start, end) again: refused, like today's
+    // duplicate source.
+    MediaItem dup = makeItem("Dup", "album.mp3");
+    dup.source = source;
+    dup.startMs = 1000;
+    dup.endMs = 2000;
+    QVERIFY(!m_store->insert(dup));
+    QCOMPARE(m_store->count(), 1);
+
+    // A different window on the same source is a sibling, not a dup.
+    MediaItem sibling = makeItem("Sibling", "album.mp3");
+    sibling.source = source;
+    sibling.startMs = 2000;
+    sibling.endMs = 3000;
+    QVERIFY(m_store->insert(sibling));
+    QCOMPARE(m_store->count(), 2);
+}
+
+void MediaItemStoreTest::ensureItemWindowReusesAndCreatesSiblings()
+{
+    const QUrl source = makeTempFile("album.mp3");
+    TrackMeta meta;
+    meta.title = QStringLiteral("Album Video");
+    meta.durationMs = 3492000;
+
+    // The whole item (the pre-window call sites' shape).
+    const MediaItem whole = m_store->ensureItem(source, meta);
+    QVERIFY(whole.isValid());
+    QCOMPARE(whole.startMs, qint64(0));
+    QCOMPARE(whole.endMs, qint64(0));
+
+    // A windowed import creates a sibling with the window.
+    const MediaItem seg = m_store->ensureItem(source, meta, 123000, 456000);
+    QVERIFY(seg.isValid());
+    QVERIFY(seg.id != whole.id);
+    QCOMPARE(seg.startMs, qint64(123000));
+    QCOMPARE(seg.endMs, qint64(456000));
+
+    // Re-importing the same segment reuses it (idempotent — no new id,
+    // meta ignored).
+    TrackMeta other;
+    other.title = QStringLiteral("Something Else");
+    const MediaItem again = m_store->ensureItem(source, other, 123000, 456000);
+    QCOMPARE(again.id, seg.id);
+    QCOMPARE(again.title, QString("Album Video"));
+
+    // A different window is another sibling.
+    const MediaItem seg2 = m_store->ensureItem(source, meta, 0, 123000);
+    QVERIFY(seg2.isValid());
+    QVERIFY(seg2.id != seg.id);
+    QCOMPARE(m_store->count(), 3);
+}
+
+void MediaItemStoreTest::setWindowRekeysInPlace()
+{
+    const QUrl source = makeTempFile("album.mp3");
+    MediaItem item = makeItem("Whole", "album.mp3");
+    item.source = source;
+    QVERIFY(m_store->insert(item));
+    const quint64 id = item.id;
+
+    // A playlist row keeps resolving across the re-key (the id is
+    // stable).
+    const quint64 plId = m_pl->currentPlaylistId();
+    m_pl->insertItemsInto(plId, 0, { id });
+    QCOMPARE(m_pl->itemAt(0).id, id);
+
+    QSignalSpy spy(m_store, &MediaItemStore::itemChanged);
+    QVERIFY(m_store->setWindow(id, 61000, 122000));
+    QCOMPARE(spy.count(), 1);
+
+    // Same id, new window, old key gone, new key in.
+    const MediaItem moved = m_store->item(id);
+    QCOMPARE(moved.startMs, qint64(61000));
+    QCOMPARE(moved.endMs, qint64(122000));
+    QVERIFY(!m_store->findBySource(source).isValid());
+    QCOMPARE(m_store->findSegment(source, 61000, 122000).id, id);
+    QCOMPARE(m_pl->itemAt(0).startMs, qint64(61000));
+
+    // The same window again is an idempotent no-op (no signal).
+    QVERIFY(m_store->setWindow(id, 61000, 122000));
+    QCOMPARE(spy.count(), 1);
+
+    // Back to the whole item: the [0, 0) key is free again.
+    QVERIFY(m_store->setWindow(id, 0, 0));
+    QCOMPARE(m_store->findBySource(source).id, id);
+}
+
+void MediaItemStoreTest::setWindowRefusesCollisionAndUnknownId()
+{
+    const QUrl source = makeTempFile("album.mp3");
+    MediaItem whole = makeItem("Whole", "album.mp3");
+    whole.source = source;
+    QVERIFY(m_store->insert(whole));
+
+    MediaItem first = makeItem("First", "album.mp3");
+    first.source = source;
+    first.startMs = 0;
+    first.endMs = 60000;
+    QVERIFY(m_store->insert(first));
+
+    // Moving the whole item onto the existing segment's key: refused,
+    // memory untouched.
+    QVERIFY(!m_store->setWindow(whole.id, 0, 60000));
+    QCOMPARE(m_store->findBySource(source).id, whole.id);
+    QCOMPARE(m_store->findSegment(source, 0, 60000).id, first.id);
+
+    QVERIFY(!m_store->setWindow(99999, 1000, 2000));
+}
+
+void MediaItemStoreTest::updateItemKeepsStoredWindow()
+{
+    const QUrl source = makeTempFile("album.mp3");
+    MediaItem item = makeItem("Whole", "album.mp3");
+    item.source = source;
+    item.startMs = 1000;
+    item.endMs = 2000;
+    QVERIFY(m_store->insert(item));
+
+    // A metadata replacement that carries a different window (a caller
+    // that built its copy without knowing about windows) must not re-key
+    // the item: source and window are identity.
+    MediaItem updated = item;
+    updated.title = QStringLiteral("Renamed");
+    updated.startMs = 0;
+    updated.endMs = 0;
+    QVERIFY(m_store->updateItem(updated));
+
+    const MediaItem stored = m_store->item(item.id);
+    QCOMPARE(stored.title, QString("Renamed"));
+    QCOMPARE(stored.startMs, qint64(1000));
+    QCOMPARE(stored.endMs, qint64(2000));
+    QVERIFY(!m_store->findBySource(source).isValid());
+    QCOMPARE(m_store->findSegment(source, 1000, 2000).id, item.id);
+}
+
 void MediaItemStoreTest::v1DatabaseMigratesToV2()
 {
     // Hand-craft the database a v1 doob left behind: the schema_version
@@ -1011,13 +1194,17 @@ void MediaItemStoreTest::v1DatabaseMigratesToV2()
     }
     QSqlDatabase::removeDatabase("store_v1_craft");
 
-    // The next open runs the v2 migration: the art table appears, the
-    // recorded version bumps, the v1 item survives.
+    // The next open runs the v2 and v3 migrations: the art table
+    // appears, the window columns land zeroed, the recorded version
+    // bumps to 3, the v1 item survives as a whole item.
     m_store->setStoragePath(m_dir->path() + "/doob.db");
     m_store->load();
 
     QCOMPARE(m_store->count(), 1);
-    QCOMPARE(m_store->item(1).title, QString("V1 Title"));
+    const MediaItem migrated = m_store->item(1);
+    QCOMPARE(migrated.title, QString("V1 Title"));
+    QCOMPARE(migrated.startMs, qint64(0));
+    QCOMPARE(migrated.endMs, qint64(0));
     {
         QSqlDatabase probe = QSqlDatabase::addDatabase("QSQLITE", "store_v1_probe");
         probe.setDatabaseName(m_dir->path() + "/doob.db");
@@ -1028,10 +1215,117 @@ void MediaItemStoreTest::v1DatabaseMigratesToV2()
         QVERIFY(q.next());
         q.exec(QStringLiteral("SELECT version FROM schema_version WHERE component='items'"));
         QVERIFY(q.next());
-        QCOMPARE(q.value(0).toInt(), 2);
+        QCOMPARE(q.value(0).toInt(), 3);
+        // The rebuilt table carries the window columns.
+        QVERIFY(q.exec(QStringLiteral(
+            "SELECT start_ms, end_ms FROM media_items WHERE id = 1")));
+        QVERIFY(q.next());
+        QCOMPARE(q.value(0).toInt(), 0);
+        QCOMPARE(q.value(1).toInt(), 0);
         probe.close();
     }
     QSqlDatabase::removeDatabase("store_v1_probe");
+}
+
+void MediaItemStoreTest::v2DatabaseMigratesToV3()
+{
+    // Hand-craft the database a v2 doob left behind: the schema_version
+    // row at 2, the v1/v2 tables (no window columns) and two items.
+    {
+        QSqlDatabase craft = QSqlDatabase::addDatabase("QSQLITE", "store_v2_craft");
+        craft.setDatabaseName(m_dir->path() + "/doob.db");
+        QVERIFY(craft.open());
+        QSqlQuery q(craft);
+        QVERIFY(q.exec(QStringLiteral(
+            "CREATE TABLE schema_version ("
+            "component TEXT NOT NULL PRIMARY KEY, "
+            "version INTEGER NOT NULL)")));
+        QVERIFY(q.exec(QStringLiteral(
+            "INSERT INTO schema_version (component, version) VALUES ('items', 2)")));
+        QVERIFY(q.exec(QStringLiteral(
+            "CREATE TABLE media_items ("
+            "id INTEGER PRIMARY KEY, "
+            "source TEXT NOT NULL UNIQUE, "
+            "in_library INTEGER NOT NULL DEFAULT 0, "
+            "kind INTEGER NOT NULL DEFAULT 0, "
+            "title TEXT NOT NULL DEFAULT '', "
+            "artist TEXT NOT NULL DEFAULT '', "
+            "album TEXT NOT NULL DEFAULT '', "
+            "album_artist TEXT NOT NULL DEFAULT '', "
+            "composer TEXT NOT NULL DEFAULT '', "
+            "genre TEXT NOT NULL DEFAULT '', "
+            "comment TEXT NOT NULL DEFAULT '', "
+            "track_number INTEGER NOT NULL DEFAULT 0, "
+            "track_total INTEGER NOT NULL DEFAULT 0, "
+            "disc_number INTEGER NOT NULL DEFAULT 0, "
+            "disc_total INTEGER NOT NULL DEFAULT 0, "
+            "year INTEGER NOT NULL DEFAULT 0, "
+            "duration_ms INTEGER NOT NULL DEFAULT 0, "
+            "bitrate INTEGER NOT NULL DEFAULT 0, "
+            "sample_rate INTEGER NOT NULL DEFAULT 0, "
+            "channels INTEGER NOT NULL DEFAULT 0, "
+            "provider TEXT NOT NULL DEFAULT '', "
+            "imported_at INTEGER NOT NULL DEFAULT 0, "
+            "last_played_at INTEGER NOT NULL DEFAULT 0, "
+            "play_count INTEGER NOT NULL DEFAULT 0, "
+            "metadata_json TEXT NOT NULL DEFAULT '{}')")));
+        QVERIFY(q.exec(QStringLiteral(
+            "CREATE TABLE item_meta ("
+            "item_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE, "
+            "key TEXT NOT NULL, "
+            "value TEXT NOT NULL, "
+            "PRIMARY KEY (item_id, key))")));
+        QVERIFY(q.exec(QStringLiteral(
+            "CREATE TABLE item_artwork ("
+            "item_id INTEGER PRIMARY KEY REFERENCES media_items(id) "
+            "ON DELETE CASCADE, "
+            "mime TEXT NOT NULL, "
+            "data BLOB NOT NULL)")));
+        QVERIFY(q.exec(QStringLiteral(
+            "INSERT INTO media_items (id, source, title) VALUES "
+            "(1, 'https://example.com/v2song.mp3', 'V2 Title')")));
+        craft.close();
+    }
+    QSqlDatabase::removeDatabase("store_v2_craft");
+
+    // The next open runs the v3 migration: the table is rebuilt with the
+    // window columns zeroed, the recorded version bumps, the item
+    // survives — and a segment of its source can be imported on top.
+    m_store->setStoragePath(m_dir->path() + "/doob.db");
+    m_store->load();
+
+    QCOMPARE(m_store->count(), 1);
+    const MediaItem migrated = m_store->item(1);
+    QCOMPARE(migrated.title, QString("V2 Title"));
+    QCOMPARE(migrated.startMs, qint64(0));
+    QCOMPARE(migrated.endMs, qint64(0));
+
+    TrackMeta meta;
+    meta.title = QStringLiteral("A Segment");
+    const QUrl source(QStringLiteral("https://example.com/v2song.mp3"));
+    const MediaItem seg = m_store->ensureItem(source, meta, 1000, 2000);
+    QVERIFY(seg.isValid());
+    QVERIFY(seg.id != 1);
+    QCOMPARE(m_store->findSegment(source, 1000, 2000).id, seg.id);
+
+    {
+        QSqlDatabase probe = QSqlDatabase::addDatabase("QSQLITE", "store_v2_probe");
+        probe.setDatabaseName(m_dir->path() + "/doob.db");
+        QVERIFY(probe.open());
+        QSqlQuery q(probe);
+        q.exec(QStringLiteral("SELECT version FROM schema_version WHERE component='items'"));
+        QVERIFY(q.next());
+        QCOMPARE(q.value(0).toInt(), 3);
+        // The old UNIQUE(source) is gone: the segment's row shares its
+        // source with the whole item's row.
+        q.exec(QStringLiteral(
+            "SELECT COUNT(*) FROM media_items "
+            "WHERE source = 'https://example.com/v2song.mp3'"));
+        QVERIFY(q.next());
+        QCOMPARE(q.value(0).toInt(), 2);
+        probe.close();
+    }
+    QSqlDatabase::removeDatabase("store_v2_probe");
 }
 
 }

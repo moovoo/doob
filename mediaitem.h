@@ -30,7 +30,17 @@ struct MediaItem
     int discNumber = 0;
     int discTotal = 0;
     int year = 0;
+    // The source's real duration (from tags / the provider) — the window
+    // is never folded into it.
     qint64 durationMs = 0;
+    // The playback window inside the source, in source time (ms): the item
+    // plays [startMs, endMs) — startMs is skipped on start, endMs is where
+    // it stops. endMs == 0 means "to the end of the source". Both zero is
+    // the whole source (the default; every existing item). The window is
+    // identity, not metadata: together with the source it names the item
+    // (several segments of one source coexist as sibling items).
+    qint64 startMs = 0;
+    qint64 endMs = 0;
     int bitrate = 0;    // kbps
     int sampleRate = 0; // Hz
     int channels = 0;
@@ -47,6 +57,20 @@ struct MediaItem
     QMap<QString, QString> extra;
 
     bool isValid() const { return id != 0 && !source.isEmpty(); }
+    // The item plays a slice of its source (not the whole thing).
+    bool hasWindow() const { return startMs != 0 || endMs != 0; }
+
+    // The length the item plays: the window clamped by the source's real
+    // duration (endMs == 0 runs to the source's end, an unknown duration
+    // leaves the window as given). Floored at 0.
+    qint64 effectiveDurationMs() const
+    {
+        qint64 end = endMs > 0 ? endMs : durationMs;
+        if (durationMs > 0 && end > durationMs)
+            end = durationMs;
+        const qint64 out = end - startMs;
+        return out > 0 ? out : 0;
+    }
 
     bool operator==(const MediaItem &other) const { return id == other.id; }
     bool operator!=(const MediaItem &other) const { return id != other.id; }
@@ -71,6 +95,8 @@ struct MediaItem
         m["discTotal"] = discTotal;
         m["year"] = year;
         m["durationMs"] = static_cast<qint64>(durationMs);
+        m["startMs"] = static_cast<qint64>(startMs);
+        m["endMs"] = static_cast<qint64>(endMs);
         m["bitrate"] = bitrate;
         m["sampleRate"] = sampleRate;
         m["channels"] = channels;
@@ -105,6 +131,8 @@ struct MediaItem
         item.discTotal = m.value("discTotal", 0).toInt();
         item.year = m.value("year", 0).toInt();
         item.durationMs = m.value("durationMs", 0LL).toLongLong();
+        item.startMs = m.value("startMs", 0LL).toLongLong();
+        item.endMs = m.value("endMs", 0LL).toLongLong();
         item.bitrate = m.value("bitrate", 0).toInt();
         item.sampleRate = m.value("sampleRate", 0).toInt();
         item.channels = m.value("channels", 0).toInt();

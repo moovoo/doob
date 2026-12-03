@@ -15,9 +15,11 @@
 
 // The single item universe: the canonical home of every item the app knows —
 // library items (inLibrary) and standalone items (imported directly into a
-// playlist). One table, one id counter: an id identifies exactly one item
-// and a source appears at most once, and playlists, views and playback all
-// resolve ids through this store (resolve()).
+// playlist). One table, one id counter: an id identifies exactly one item,
+// and a (source, window) pair appears at most once — several segments of
+// one source coexist as sibling items (each plays its own slice), and
+// playlists, views and playback all resolve ids through this store
+// (resolve()).
 //
 // Library membership is the in_library column on the item: the
 // LibraryManager flips it (setInLibrary), the store persists it. Removing an
@@ -74,18 +76,34 @@ public:
     void pruneIfUnreferenced(quint64 id);
     bool contains(quint64 id) const;
     MediaItem item(quint64 id) const;
+    // The whole item for the source (the [0, 0) segment); invalid when
+    // the store does not hold it. The lookup existing callers want:
+    // "does the store know this source?".
     MediaItem findBySource(const QUrl &source) const;
-    // The import primitive: the store's item for the source when it holds
-    // it (meta is ignored, so an import is idempotent), otherwise a new
-    // item built from meta. A new item requires an existing local file;
-    // anything else yields an invalid MediaItem.
-    MediaItem ensureItem(const QUrl &source, const TrackMeta &meta);
+    // The exact segment of the source (its window in source ms; 0, 0 is
+    // the whole item); invalid when the store does not hold it.
+    MediaItem findSegment(const QUrl &source, qint64 startMs, qint64 endMs) const;
+    // The import primitive: the store's item for the source's segment
+    // when it holds it (meta is ignored, so an import is idempotent —
+    // re-importing the same split stays put), otherwise a new item built
+    // from meta with the window. A new item requires an existing local
+    // file; anything else yields an invalid MediaItem. The two-argument
+    // form is the whole item (every pre-window call site).
+    MediaItem ensureItem(const QUrl &source, const TrackMeta &meta,
+                         qint64 startMs = 0, qint64 endMs = 0);
+    // Re-keys the item's window in place: one transaction moves the row
+    // from the old (source, start, end) to the new — the id is stable,
+    // so every playlist reference keeps resolving. Refused (false) when
+    // the id is unknown or the new key collides with an existing segment
+    // (memory untouched). The post-import "adjust my split" path.
+    bool setWindow(quint64 id, qint64 startMs, qint64 endMs);
     // Flips the library-membership flag (memory and database).
     bool setInLibrary(quint64 id, bool inLibrary);
     // Replaces the stored item's metadata in place, memory and database
-    // (the id must exist; the source is kept as stored); emits itemChanged
-    // on success. The library's resync is the caller. Returns false when
-    // the id is unknown or the database write fails (memory restored).
+    // (the id must exist; the window is identity and is kept as stored —
+    // setWindow moves it); emits itemChanged on success. The library's
+    // resync is the caller. Returns false when the id is unknown or the
+    // database write fails (memory restored).
     bool updateItem(const MediaItem &item);
     // Records one play of the item (playCount++, lastPlayedAt = now),
     // write-through; emits itemChanged on success. The playback manager is

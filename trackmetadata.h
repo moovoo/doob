@@ -57,6 +57,32 @@ struct TrackMeta
 };
 Q_DECLARE_METATYPE(TrackMeta)
 
+// The (source, start, end) identity of an item: the url's string form plus
+// the playback window. The store's key (over its normalized source) and
+// the import payload's entry key share this one shape — a plain source's
+// key is its url string with the default window.
+inline QString segmentKey(const QUrl &url, qint64 startMs = 0,
+                          qint64 endMs = 0)
+{
+    return url.toString() + QLatin1Char('|')
+         + QString::number(startMs) + QLatin1Char(':') + QString::number(endMs);
+}
+
+// One entry of an import batch (the wizard's confirmed payload): a source
+// plus its playback window. Several entries may share one url — the key
+// is what names them apart (a QList<QUrl> cannot, which is why the
+// payload is entry-based).
+struct ImportEntry
+{
+    QUrl url;
+    qint64 startMs = 0;
+    qint64 endMs = 0;   // 0 = to the end of the source
+
+    bool hasWindow() const { return startMs != 0 || endMs != 0; }
+    QString key() const { return segmentKey(url, startMs, endMs); }
+};
+Q_DECLARE_METATYPE(ImportEntry)
+
 // Reads tags + duration from the file at filePath. Returns an empty TrackMeta
 // if the file does not exist or is not recognized audio.
 TrackMeta readTrackMetadata(const QString &filePath);
