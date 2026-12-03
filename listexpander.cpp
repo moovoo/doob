@@ -61,31 +61,3 @@ void ListExpander::discover(const QList<QUrl> &urls, const EachDiscovered &each,
 
     state->markAllStarted();
 }
-
-QList<QUrl> ListExpander::apply(const QList<QUrl> &urls,
-                                const QHash<QString, SourceProvider::ListEntries> &lists,
-                                const QSet<QString> &selected)
-{
-    QList<QUrl> out;
-    QSet<QString> seen;
-    for (const QUrl &url : urls) {
-        const QString key = url.toString();
-        const auto it = lists.constFind(key);
-        if (it != lists.constEnd()) {
-            // The collection contributes its checked videos, in list order.
-            for (const SourceProvider::ListVideo &video : it.value().videos) {
-                const QString videoKey = video.url.toString();
-                if (selected.contains(videoKey) && !seen.contains(videoKey)) {
-                    seen.insert(videoKey);
-                    out.append(video.url);
-                }
-            }
-            continue;
-        }
-        if (selected.contains(key) && !seen.contains(key)) {
-            seen.insert(key);
-            out.append(url);
-        }
-    }
-    return out;
-}

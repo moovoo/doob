@@ -208,23 +208,25 @@ void LibraryManager::load()
             m_libraryIds.insert(item.id);
 }
 
-QUrl LibraryManager::newSource(const QUrl &source) const
+QUrl LibraryManager::newSource(const ImportEntry &entry) const
 {
     // The one classification (local file / provider-claimed / plain
     // stream / unusable) — shared with the playlist import and the store.
     const SourceManager::ClassifiedSource c =
-        SourceManager::getInstance()->classify(source);
+        SourceManager::getInstance()->classify(entry.url);
     if (c.kind == SourceManager::SourceKind::Rejected)
         return {};
-    // A source already in the library is not added again; a source the
+    // A segment already in the library is not added again; a segment the
     // store holds without the flag (imported into a playlist before) is
     // added under the same id.
-    if (MediaItemStore::getInstance()->findBySource(c.url).inLibrary)
+    if (MediaItemStore::getInstance()
+            ->findSegment(c.url, entry.startMs, entry.endMs)
+            .inLibrary)
         return {};
     return c.url;
 }
 
-void LibraryManager::addFiles(const QList<QUrl> &sources,
+void LibraryManager::addFiles(const QList<ImportEntry> &entries,
                               const QHash<QString, TrackMeta> &metadata)
 {
     if (m_busy) {
@@ -232,31 +234,41 @@ void LibraryManager::addFiles(const QList<QUrl> &sources,
         return;
     }
 
-    // The metadata the caller already holds for a source (the import
-    // wizard's review): the hash is keyed by the pasted url, so match the
-    // canonical form first, the pasted one as a fallback.
-    const auto provided = [&metadata](const QUrl &pasted, const QUrl &usable) {
-        return metadata.value(usable.toString(), metadata.value(pasted.toString()));
+    // The metadata the caller already holds for an entry (the import
+    // wizard's review): the hash is keyed by entry key, so match the
+    // canonical source's key first, the pasted one as a fallback.
+    const auto provided = [&metadata](const ImportEntry &entry,
+                                      const QUrl &usable) {
+        return metadata.value(
+            segmentKey(usable, entry.startMs, entry.endMs),
+            metadata.value(entry.key()));
     };
 
-    QList<QUrl> toRead;     // local files (the worker thread)
-    QList<QUrl> toFetch;    // provider-claimed sources without provided metadata
-    QList<QUrl> toRemote;   // plain stream URLs (no metadata to read)
-    QList<QPair<QUrl, TrackMeta>> toImport;  // claimed sources the caller already read
-    for (const QUrl &source : sources) {
-        const QUrl usable = newSource(source);
+    QList<QUrl> toRead;     // local files (the worker thread), unique urls
+    QList<ImportEntry> toFetch;  // claimed entries without provided metadata
+    QList<ImportEntry> toRemote;  // plain stream URLs (no metadata to read)
+    QList<QPair<ImportEntry, TrackMeta>> toImport;  // the caller already read
+    m_pendingEntries.clear();
+    for (const ImportEntry &entry : entries) {
+        const QUrl usable = newSource(entry);
         if (usable.isEmpty())
             continue;
+        ImportEntry e = entry;
+        e.url = usable;
         if (usable.isLocalFile()) {
-            toRead.append(usable);
+            // The segments of one file share a single read: the first
+            // seen url goes to the worker, every entry awaits its result.
+            if (!m_pendingEntries.contains(usable.toString()))
+                toRead.append(usable);
+            m_pendingEntries[usable.toString()].append(e);
         } else if (SourceManager::getInstance()->providerFor(usable) != nullptr) {
-            const TrackMeta given = provided(source, usable);
+            const TrackMeta given = provided(entry, usable);
             if (given.isEmpty())
-                toFetch.append(usable);
+                toFetch.append(e);
             else
-                toImport.append({ usable, given });
+                toImport.append({ e, given });
         } else {
-            toRemote.append(usable);
+            toRemote.append(e);
         }
     }
     if (toRead.isEmpty() && toFetch.isEmpty() && toRemote.isEmpty()
@@ -274,15 +286,25 @@ void LibraryManager::addFiles(const QList<QUrl> &sources,
     } else {
         m_workerDone = true;  // the worker is not started
     }
-    for (const QUrl &source : toFetch)
-        fetchProviderSource(source);
-    for (const QUrl &source : toRemote)
-        onSourceRead(source, TrackMeta());  // the item is built from the URL
-    for (const QPair<QUrl, TrackMeta> &entry : toImport)
-        onSourceRead(entry.first, entry.second);  // no re-fetch: already read
+    for (const ImportEntry &entry : toFetch)
+        fetchProviderSource(entry);
+    for (const ImportEntry &entry : toRemote)
+        onSourceReadEntry(entry, TrackMeta());  // built from the URL
+    for (const QPair<ImportEntry, TrackMeta> &pair : toImport)
+        onSourceReadEntry(pair.first, pair.second);  // no re-fetch: read
     // A synchronous fetch (and no worker) may have finished the operation
     // already.
     checkOperationFinished();
+}
+
+void LibraryManager::addFiles(const QList<QUrl> &sources,
+                              const QHash<QString, TrackMeta> &metadata)
+{
+    QList<ImportEntry> entries;
+    entries.reserve(sources.size());
+    for (const QUrl &source : sources)
+        entries.append(ImportEntry{ source });
+    addFiles(entries, metadata);
 }
 
 void LibraryManager::scanDirectory(const QUrl &dir)
@@ -390,11 +412,12 @@ void LibraryManager::checkOperationFinished()
         onOperationFinished();
 }
 
-void LibraryManager::fetchProviderSource(const QUrl &source)
+void LibraryManager::fetchProviderSource(const ImportEntry &entry)
 {
-    SourceProvider* provider = SourceManager::getInstance()->providerFor(source);
+    SourceProvider* provider = SourceManager::getInstance()->providerFor(entry.url);
     ++m_providerPending;
-    provider->fetchMetadata(source, [this, source, provider](const TrackMeta &meta) {
+    provider->fetchMetadata(entry.url,
+                            [this, entry, provider](const TrackMeta &meta) {
         --m_providerPending;
         // A failed fetch (an empty TrackMeta): the source is not imported
         // (a re-add can retry it), like the worker's missing-file path —
@@ -402,10 +425,10 @@ void LibraryManager::fetchProviderSource(const QUrl &source)
         // not-logged-in provider's hint carries the reason).
         if (meta.isEmpty()) {
             qWarning("LibraryManager: metadata fetch failed for %s",
-                     qPrintable(source.toString()));
-            emit sourceSkipped(source, provider->fetchFailureHint());
+                     qPrintable(entry.url.toString()));
+            emit sourceSkipped(entry.url, provider->fetchFailureHint());
         } else {
-            onSourceRead(source, meta);  // the worker's result path, unchanged
+            onSourceReadEntry(entry, meta);  // the worker's result path
         }
         checkOperationFinished();
     });
@@ -413,8 +436,24 @@ void LibraryManager::fetchProviderSource(const QUrl &source)
 
 void LibraryManager::onSourceRead(const QUrl &source, const TrackMeta &meta)
 {
+    // The add operation's local reads: the segments awaiting this file's
+    // result each land as their own item (the shared read's meta).
+    if (m_pendingEntries.contains(source.toString())) {
+        const QList<ImportEntry> entries = m_pendingEntries.take(source.toString());
+        for (const ImportEntry &entry : entries)
+            onSourceReadEntry(entry, meta);
+        return;
+    }
+    // A scan / sync add: a whole item.
+    onSourceReadEntry(ImportEntry{ source }, meta);
+}
+
+void LibraryManager::onSourceReadEntry(const ImportEntry &entry,
+                                       const TrackMeta &meta)
+{
     MediaItemStore* store = MediaItemStore::getInstance();
-    const MediaItem item = store->ensureItem(source, meta);
+    const MediaItem item =
+        store->ensureItem(entry.url, meta, entry.startMs, entry.endMs);
     if (!item.isValid())
         return;
     // Re-check: the file could have been added meanwhile (e.g. a manual

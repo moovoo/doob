@@ -32,6 +32,7 @@ private slots:
     void addFileRejectsMissingFile();
     void addFilesAddsOnlyExistingFiles();
     void addFileOfStandaloneItemReusesItem();
+    void addFilesWindowedEntriesLandAsOwnItems();
     void addFileWithProviderSource();
     void addFileSkipsFailedProviderFetch();
     void addFileSkippedSourceCarriesProviderHint();
@@ -254,6 +255,36 @@ void LibraryManagerTest::addFileOfStandaloneItemReusesItem()
     QCOMPARE(m_store->count(), 1);
 }
 
+void LibraryManagerTest::addFilesWindowedEntriesLandAsOwnItems()
+{
+    // Two segments of one local file: each lands as its own library item
+    // (the shared read's meta, the entry's window), and a re-add of a
+    // segment is a no-op (it is already in the library).
+    const QUrl url = makeTempFile("album.mp3");
+    QSignalSpy addedSpy(m_lib, &LibraryManager::itemAdded);
+    m_lib->addFiles({ ImportEntry{ url }, ImportEntry{ url, 0, 60000 } });
+    QVERIFY(addedSpy.wait(10000));
+    test::waitForIdle(m_lib);
+
+    QCOMPARE(m_lib->count(), 2);
+    const MediaItem whole = m_store->findSegment(url, 0, 0);
+    const MediaItem seg = m_store->findSegment(url, 0, 60000);
+    QVERIFY(whole.isValid());
+    QVERIFY(seg.isValid());
+    QVERIFY(whole.id != seg.id);
+    QCOMPARE(seg.endMs, qint64(60000));
+    QVERIFY(m_lib->contains(whole.id));
+    QVERIFY(m_lib->contains(seg.id));
+
+    // Re-adding the segment: it is already in the library — no new item,
+    // no second signal.
+    const qsizetype before = addedSpy.count();
+    m_lib->addFiles({ ImportEntry{ url, 0, 60000 } });
+    test::waitForIdle(m_lib);
+    QCOMPARE(m_lib->count(), 2);
+    QCOMPARE(addedSpy.count(), before);
+}
+
 void LibraryManagerTest::addFileWithProviderSource()
 {
     const QUrl source = QUrl("https://music.example.com/watch?v=1");
@@ -337,7 +368,8 @@ void LibraryManagerTest::addFileUsesProvidedMetadataWithoutFetching()
     provided.artist = QStringLiteral("Lister");
     provided.durationMs = 133000;
     QHash<QString, TrackMeta> metadata;
-    metadata.insert(source.toString(), provided);
+    // Keyed by entry key (the url's string form with the default window).
+    metadata.insert(segmentKey(source), provided);
 
     const MediaItem item = test::addLibraryFileAndWait(m_lib, source, metadata);
 
@@ -365,7 +397,7 @@ void LibraryManagerTest::addFileProvidedMetadataIsUsedAsIs()
     TrackMeta provided;
     provided.title = QStringLiteral("Listed");
     QHash<QString, TrackMeta> metadata;
-    metadata.insert(source.toString(), provided);
+    metadata.insert(segmentKey(source), provided);
 
     const MediaItem item = test::addLibraryFileAndWait(m_lib, source, metadata);
 

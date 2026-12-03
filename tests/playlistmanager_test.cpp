@@ -83,6 +83,9 @@ private slots:
     void importSkipsFailedProviderFetch();
     void importRemoteStreamUrlCreatesRemoteItem();
     void importMixedSourcesFollowSourceOrder();
+    void importEntriesLandOneRowPerSegmentInOrder();
+    void importEntryReimportAppendsRowNoNewItem();
+    void importEntryWindowRidesToTheStore();
     void importRejectsUnclaimedNonLocalSource();
     void importSkipsSourceWhenProviderVanishes();
     void importSourcesAtPositionInsertsBlock();
@@ -1266,6 +1269,87 @@ void PlaylistManagerTest::importMixedSourcesFollowSourceOrder()
     QCOMPARE(MediaItemStore::resolve(m_pl->itemIds().at(2)).title,
                QString("example.com/audio/m.mp3"));
     QCOMPARE(MediaItemStore::resolve(m_pl->itemIds().at(3)).title, QString("MB"));
+}
+
+void PlaylistManagerTest::importEntriesLandOneRowPerSegmentInOrder()
+{
+    const QUrl file = makeTaggedFile(m_dir->path(), "seg.flac",
+                                     "Seg", "Seg Artist", "Seg Album");
+    if (file.isEmpty())
+        QSKIP("ffmpeg not available");
+
+    // Three segments of one source (the whole item plus two slices):
+    // the rows land in entry order, each its own item.
+    m_pl->importSources(m_pl->currentPlaylistId(),
+                        { ImportEntry{ file },
+                          ImportEntry{ file, 0, 60000 },
+                          ImportEntry{ file, 60000, 0 }, });
+    waitForImport();
+
+    QCOMPARE(m_pl->count(), 3);
+    const QList<quint64> ids = m_pl->itemIds();
+    QVERIFY(ids.at(0) != ids.at(1));
+    QVERIFY(ids.at(1) != ids.at(2));
+    QCOMPARE(MediaItemStore::resolve(ids.at(0)).startMs, qint64(0));
+    QCOMPARE(MediaItemStore::resolve(ids.at(0)).endMs, qint64(0));
+    QCOMPARE(MediaItemStore::resolve(ids.at(1)).startMs, qint64(0));
+    QCOMPARE(MediaItemStore::resolve(ids.at(1)).endMs, qint64(60000));
+    QCOMPARE(MediaItemStore::resolve(ids.at(2)).startMs, qint64(60000));
+    QCOMPARE(MediaItemStore::resolve(ids.at(2)).endMs, qint64(0));
+}
+
+void PlaylistManagerTest::importEntryReimportAppendsRowNoNewItem()
+{
+    const QUrl file = makeTaggedFile(m_dir->path(), "seg2.flac",
+                                     "Seg", "Seg Artist", "Seg Album");
+    if (file.isEmpty())
+        QSKIP("ffmpeg not available");
+
+    // A first import of the segment creates its item.
+    m_pl->importSources(m_pl->currentPlaylistId(),
+                        { ImportEntry{ file, 1000, 2000 } });
+    waitForImport();
+    QCOMPARE(m_pl->count(), 1);
+    const quint64 segId = m_pl->itemIds().at(0);
+    QCOMPARE(m_store->count(), 1);
+
+    // Re-importing the same segment appends a row but no new item.
+    m_pl->importSources(m_pl->currentPlaylistId(),
+                        { ImportEntry{ file, 1000, 2000 } });
+    waitForImport();
+    QCOMPARE(m_pl->itemIds(), QList<quint64>({ segId, segId }));
+    QCOMPARE(m_store->count(), 1);  // idempotent: the segment is reused
+
+    // A different window on the same source is a sibling item.
+    m_pl->importSources(m_pl->currentPlaylistId(),
+                        { ImportEntry{ file, 2000, 3000 } });
+    waitForImport();
+    QCOMPARE(m_pl->count(), 3);
+    QCOMPARE(m_store->count(), 2);
+}
+
+void PlaylistManagerTest::importEntryWindowRidesToTheStore()
+{
+    // A provider-claimed source with a window: the segment lands as its
+    // own item (the provider's metadata, the entry's window).
+    const QUrl p = QUrl("https://music.example.com/watch?v=seg");
+    m_provider.m_urls << p.toString();
+    TrackMeta meta;
+    meta.title = QStringLiteral("Album Video");
+    meta.durationMs = 3492000;
+    m_provider.m_meta = meta;
+    QVERIFY(SourceManager::getInstance()->registerProvider(&m_provider));
+
+    m_pl->importSources(m_pl->currentPlaylistId(),
+                        { ImportEntry{ p, 123000, 456000 } });
+    waitForImport();
+
+    QCOMPARE(m_pl->count(), 1);
+    const MediaItem item = MediaItemStore::resolve(m_pl->itemIds().at(0));
+    QCOMPARE(item.kind, MediaItem::Plugin);
+    QCOMPARE(item.title, QString("Album Video"));
+    QCOMPARE(item.startMs, qint64(123000));
+    QCOMPARE(item.endMs, qint64(456000));
 }
 
 void PlaylistManagerTest::importRejectsUnclaimedNonLocalSource()

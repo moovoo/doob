@@ -28,8 +28,10 @@ public:
     // findChild finds it under the widget.
     explicit UrlWizard(QWidget *owner);
 
-    // The sink the confirmed sources land in (set before the first open()).
-    void setSink(const std::function<void(const QList<QUrl> &sources,
+    // The sink the confirmed entries land in (set before the first
+    // open()): the checked sources with their windows plus their
+    // metadata, keyed by entry key.
+    void setSink(const std::function<void(const QList<ImportEntry> &entries,
                                           const UrlImportDialog::SourceMeta &metadata)> &sink);
 
     // Runs the wizard: raises an open one, else creates a fresh one, shows
@@ -41,7 +43,7 @@ public:
 
 private:
     QPointer<UrlImportDialog> m_dialog;
-    std::function<void(const QList<QUrl> &sources,
+    std::function<void(const QList<ImportEntry> &entries,
                        const UrlImportDialog::SourceMeta &metadata)> m_sink;
     QWidget *m_owner;
 };

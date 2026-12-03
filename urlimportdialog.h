@@ -62,10 +62,12 @@ class QTreeWidgetItem;
 //                at creation only).
 //
 // sourcesConfirmed fires when the user confirms the review: the checked
-// sources (in batch order, deduped) plus their metadata — what the
-// wizard already read (the list's own listing, the fetched metadata of
-// the plain sources) with the review's edits applied. The import uses
-// it directly (a source with provided metadata is not fetched again).
+// entries (in batch order, deduped by entry key — a row may carry a
+// playback window, and several segments of one url are distinct entries)
+// plus their metadata, keyed by entry key — what the wizard already read
+// (the list's own listing, the fetched metadata of the plain sources) with
+// the review's edits applied. The import uses it directly (an entry with
+// provided metadata is not fetched again).
 class UrlImportDialog : public QDialog
 {
     Q_OBJECT
@@ -81,8 +83,8 @@ public:
     // no source stays on the input stage).
     void start(const QStringList &lines);
 
-    // The confirmed sources (set when sourcesConfirmed fires).
-    QList<QUrl> confirmedSources() const { return m_confirmed; }
+    // The confirmed entries (set when sourcesConfirmed fires).
+    QList<ImportEntry> confirmedEntries() const { return m_confirmed; }
 
 protected:
     // A hide (a button's reject/accept hides without a closeEvent, a
@@ -91,7 +93,7 @@ protected:
     void hideEvent(QHideEvent *event) override;
 
 signals:
-    void sourcesConfirmed(const QList<QUrl> &sources,
+    void sourcesConfirmed(const QList<ImportEntry> &entries,
                           const SourceMeta &metadata);
 
 private:
@@ -159,12 +161,16 @@ private:
     // Sets the check state of the rows currently visible (a section head
     // reflects all of its rows, visible or not).
     void setVisibleRowsChecked(Qt::CheckState state);
-    QSet<QString> checkedKeys() const;
-    // The checked sources (ListExpander::apply over the checked rows).
-    QList<QUrl> checkedSources() const;
-    // The metadata the wizard gathered for the checked sources (the list
-    // listing's display fields, the fetched metadata of the plain
-    // sources): the import uses it as-is.
+    // The checked entries, in tree order, deduped by entry key (the first
+    // position wins — a video the batch already carries is kept once). The
+    // review tree is the source of truth: its rows carry their entry (the
+    // url plus the window a split gave them), so the selection needs no
+    // separate bookkeeping.
+    QList<ImportEntry> checkedEntries() const;
+    // The metadata the wizard gathered for the entries (the list listing's
+    // display fields, the fetched metadata of the plain sources, the split
+    // rows' derived metadata): keyed by entry key, the import uses it
+    // as-is.
     QHash<QString, TrackMeta> sourceMeta() const;
     void updateAddButton();
     // The section head's state for the checked/total mix of its rows.
@@ -198,7 +204,11 @@ private:
     // the user set (empty ones dropped — they keep the gathered value).
     QHash<QString, TrackMeta> m_edits;
     QList<Section> m_sections;
-    QList<QUrl> m_confirmed;
+    // The metadata the split rows carry (their window clamps the duration,
+    // their title is suffixed), keyed by entry key: sourceMeta() merges
+    // them in like everything else.
+    QHash<QString, TrackMeta> m_segments;
+    QList<ImportEntry> m_confirmed;
 
     ListExpander m_expander;
     int m_listPending = 0;  // fetchList calls in flight

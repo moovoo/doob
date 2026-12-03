@@ -49,12 +49,6 @@ private slots:
     void discoverReturnsOnlyListUrls();
     void discoverWithoutClaimantsIsEmpty();
     void discoverReportsEachClaimedUrl();
-    void applyReplacesListWithCheckedVideos();
-    void applyUncheckedListContributesNothing();
-    void applyUncheckedPlainUrlIsDropped();
-    void applyDedupsAgainstEarlierEntries();
-    void applyKeepsListOrder();
-    void applyCarriesVideoMetadataInLists();
 
 private:
     ListProvider m_provider{this};
@@ -143,118 +137,6 @@ void ListExpanderTest::discoverReportsEachClaimedUrl()
     QCOMPARE(reported.size(), 2);
     QCOMPARE(nonEmpty.value(listUrl.toString()), true);
     QCOMPARE(nonEmpty.value(plainUrl.toString()), false);
-}
-
-void ListExpanderTest::applyReplacesListWithCheckedVideos()
-{
-    const QUrl listUrl("https://music.example.com/watch?v=1&list=L1");
-    const QUrl otherUrl("https://music.example.com/watch?v=9");
-    QHash<QString, ListEntries> lists;
-    ListEntries list;
-    list.videos = { ListVideo(QUrl("https://music.example.com/watch?v=1")),
-                    ListVideo(QUrl("https://music.example.com/watch?v=3")), };
-    lists[listUrl.toString()] = list;
-
-    const QList<QUrl> out = ListExpander::apply(
-        { listUrl, otherUrl }, lists,
-        { "https://music.example.com/watch?v=1",
-          "https://music.example.com/watch?v=3",
-          otherUrl.toString(), });
-    QCOMPARE(out, QList<QUrl>({ QUrl("https://music.example.com/watch?v=1"),
-                                QUrl("https://music.example.com/watch?v=3"),
-                                otherUrl }));
-}
-
-void ListExpanderTest::applyUncheckedListContributesNothing()
-{
-    const QUrl listUrl("https://music.example.com/watch?v=1&list=L1");
-    QHash<QString, ListEntries> lists;
-    ListEntries list;
-    list.videos = { ListVideo(QUrl("https://music.example.com/watch?v=1")),
-                    ListVideo(QUrl("https://music.example.com/watch?v=3")), };
-    lists[listUrl.toString()] = list;
-
-    // Nothing checked: the list link is not a source of its own, so the
-    // batch imports nothing.
-    const QList<QUrl> out = ListExpander::apply({ listUrl }, lists, {});
-    QVERIFY(out.isEmpty());
-}
-
-void ListExpanderTest::applyUncheckedPlainUrlIsDropped()
-{
-    const QUrl plain("https://music.example.com/watch?v=9");
-    const QList<QUrl> out =
-        ListExpander::apply({ plain }, {}, {});
-    QVERIFY(out.isEmpty());
-    const QList<QUrl> outChecked =
-        ListExpander::apply({ plain }, {}, { plain.toString() });
-    QCOMPARE(outChecked, QList<QUrl>({ plain }));
-}
-
-void ListExpanderTest::applyDedupsAgainstEarlierEntries()
-{
-    const QUrl v1("https://music.example.com/watch?v=1");
-    const QUrl listUrl("https://music.example.com/watch?v=1&list=L1");
-    QHash<QString, ListEntries> lists;
-    ListEntries list;
-    list.videos = { ListVideo(v1), ListVideo(QUrl("https://music.example.com/watch?v=3")) };
-    lists[listUrl.toString()] = list;
-
-    // v1 is carried by the batch already (first position wins).
-    const QList<QUrl> out =
-        ListExpander::apply({ v1, listUrl }, lists,
-                            { v1.toString(),
-                              "https://music.example.com/watch?v=1",
-                              "https://music.example.com/watch?v=3", });
-    QCOMPARE(out, QList<QUrl>({ v1, QUrl("https://music.example.com/watch?v=3") }));
-}
-
-void ListExpanderTest::applyKeepsListOrder()
-{
-    const QUrl listA("https://music.example.com/watch?v=1&list=A");
-    const QUrl listB("https://music.example.com/watch?v=2&list=B");
-    QHash<QString, ListEntries> lists;
-    ListEntries a;
-    a.videos = { ListVideo(QUrl("https://music.example.com/watch?v=1")),
-                 ListVideo(QUrl("https://music.example.com/watch?v=5")), };
-    lists[listA.toString()] = a;
-    ListEntries b;
-    b.videos = { ListVideo(QUrl("https://music.example.com/watch?v=2")),
-                 ListVideo(QUrl("https://music.example.com/watch?v=6")), };
-    lists[listB.toString()] = b;
-
-    const QList<QUrl> out = ListExpander::apply(
-        { listA, listB }, lists,
-        { "https://music.example.com/watch?v=1",
-          "https://music.example.com/watch?v=5",
-          "https://music.example.com/watch?v=2",
-          "https://music.example.com/watch?v=6", });
-    QCOMPARE(out, QList<QUrl>({ QUrl("https://music.example.com/watch?v=1"),
-                                QUrl("https://music.example.com/watch?v=5"),
-                                QUrl("https://music.example.com/watch?v=2"),
-                                QUrl("https://music.example.com/watch?v=6") }));
-}
-
-void ListExpanderTest::applyCarriesVideoMetadataInLists()
-{
-    // The review's rows read the display metadata from the list's own
-    // listing: the apply keeps the urls, the metadata rides in the
-    // entries (the wizard's review builds from them).
-    const QUrl listUrl("https://music.example.com/watch?v=1&list=L1");
-    QHash<QString, ListEntries> lists;
-    ListEntries list;
-    ListVideo video(QUrl("https://music.example.com/watch?v=1"));
-    video.title = "Track One";
-    video.artist = "The Band";
-    video.durationMs = 133000;
-    list.videos = { video };
-    lists[listUrl.toString()] = list;
-
-    const QList<QUrl> out = ListExpander::apply(
-        { listUrl }, lists, { video.url.toString() });
-    QCOMPARE(out, QList<QUrl>({ video.url }));
-    QCOMPARE(lists.value(listUrl.toString()).videos.first().title,
-             QString("Track One"));
 }
 
 } // namespace

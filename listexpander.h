@@ -10,11 +10,11 @@
 
 #include "sourceprovider.h"
 
-// Turns a batch of pasted sources into the batch to import. A pasted
-// link may reference a collection (a list): the provider is asked for
-// the collection's videos (asynchronously) and the user confirms per
-// video in the import wizard's review; a confirmed video replaces its
-// list link.
+// Asks the claiming providers of a batch of pasted sources for the
+// collections their links reference. A pasted link may reference a
+// collection (a list): the provider is asked for the collection's videos
+// (asynchronously) and the user confirms per video in the import
+// wizard's review; a confirmed video replaces its list link.
 class ListExpander : public QObject
 {
     Q_OBJECT
@@ -37,16 +37,6 @@ public:
     // references.
     void discover(const QList<QUrl> &urls, const EachDiscovered &each,
                   const Discovered &done);
-
-    // The import list for the pasted urls, in batch order, deduped (the
-    // first position wins): a list link contributes its checked videos,
-    // in list order, a plain url itself when checked. The list link is
-    // never a source of its own (a list whose videos are all unchecked
-    // contributes nothing); a video the batch already carries is kept
-    // once, in its first position.
-    static QList<QUrl> apply(const QList<QUrl> &urls,
-                             const QHash<QString, SourceProvider::ListEntries> &lists,
-                             const QSet<QString> &selected);
 };
 
 #endif // LISTEXPANDER_H

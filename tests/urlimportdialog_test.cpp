@@ -83,6 +83,7 @@ private slots:
     void inputTrimsAndDropsEmptyLines();
     void inputResolvesExistingRelativePaths();
     void emptyInputStaysOnInputStage();
+    void confirmedEntriesCarryDefaultWindows();
     void fastPathWithoutProviders();
     void fastPathWhenNoListBehindClaimedUrls();
     void failedListShownInReviewNotImported();
@@ -117,6 +118,7 @@ private:
     int stage(UrlImportDialog* dialog) const;
     QTreeWidget* tree(UrlImportDialog* dialog) const;
     QList<QUrl> confirmed(const QSignalSpy &spy) const;
+    QList<ImportEntry> confirmedEntries(const QSignalSpy &spy) const;
     QHash<QString, TrackMeta> sourceMeta(const QSignalSpy &spy) const;
     // The row's context menu (nullptr when the row offers none).
     QMenu* requestRowMenu(UrlImportDialog* dialog, QTreeWidgetItem* item);
@@ -175,9 +177,20 @@ QTreeWidget* UrlImportDialogTest::tree(UrlImportDialog* dialog) const
     return dialog->findChild<QTreeWidget*>("reviewTree");
 }
 
+// The confirmed entries' urls (the pre-window payload shape: every entry
+// is its whole source).
 QList<QUrl> UrlImportDialogTest::confirmed(const QSignalSpy &spy) const
 {
-    return spy[0][0].value<QList<QUrl>>();
+    QList<ImportEntry> entries = spy[0][0].value<QList<ImportEntry>>();
+    QList<QUrl> urls;
+    for (const ImportEntry &entry : entries)
+        urls.append(entry.url);
+    return urls;
+}
+
+QList<ImportEntry> UrlImportDialogTest::confirmedEntries(const QSignalSpy &spy) const
+{
+    return spy[0][0].value<QList<ImportEntry>>();
 }
 
 QHash<QString, TrackMeta> UrlImportDialogTest::sourceMeta(const QSignalSpy &spy) const
@@ -242,6 +255,26 @@ void UrlImportDialogTest::inputResolvesExistingRelativePaths()
              QList<QUrl>({ QUrl::fromLocalFile(m_stateDir->path() + "/rel.mp3"),
                            QUrl("https://example.com/audio/c.mp3") }));
     QDir::setCurrent(cwd);
+}
+
+void UrlImportDialogTest::confirmedEntriesCarryDefaultWindows()
+{
+    // An unwindowed import (no split): every confirmed entry is its
+    // whole source — the default window, the key the url's string form
+    // with it. The urls are what the pre-window payload carried.
+    UrlImportDialog* dialog = openDialog();
+    QSignalSpy spy(dialog, &UrlImportDialog::sourcesConfirmed);
+    submit(dialog, { "https://example.com/audio/a.mp3",
+                     "https://example.com/audio/b.mp3", });
+
+    QCOMPARE(spy.count(), 1);
+    const QList<ImportEntry> entries = confirmedEntries(spy);
+    QCOMPARE(entries.size(), 2);
+    for (const ImportEntry &entry : entries)
+        QVERIFY(!entry.hasWindow());
+    QCOMPARE(confirmed(spy),
+             QList<QUrl>({ QUrl("https://example.com/audio/a.mp3"),
+                           QUrl("https://example.com/audio/b.mp3") }));
 }
 
 void UrlImportDialogTest::emptyInputStaysOnInputStage()
@@ -497,8 +530,9 @@ void UrlImportDialogTest::plainSourceFailedFetchShowsUrl()
     dialog->findChild<QPushButton*>("addButton")->click();
     QCOMPARE(confirmed(spy),
              QList<QUrl>({ QUrl("https://music.example.com/watch?v=1"), plain }));
-    // No provided metadata for the failed fetch.
-    QVERIFY(!sourceMeta(spy).contains(plain.toString()));
+    // No provided metadata for the failed fetch (the entry key is the
+    // url's string form with the default window).
+    QVERIFY(!sourceMeta(spy).contains(segmentKey(plain)));
 }
 
 void UrlImportDialogTest::localPathShowsFileName()
@@ -669,11 +703,11 @@ void UrlImportDialogTest::sourceMetaCarriesListMetadata()
     dialog->findChild<QPushButton*>("addButton")->click();
     QCOMPARE(spy.count(), 1);
     const QHash<QString, TrackMeta> meta = sourceMeta(spy);
-    QVERIFY(meta.contains(video.url.toString()));
-    QCOMPARE(meta.value(video.url.toString()).title, QString("First"));
-    QCOMPARE(meta.value(video.url.toString()).artist, QString("The Band"));
-    QCOMPARE(meta.value(video.url.toString()).album, QString("The Album"));
-    QCOMPARE(meta.value(video.url.toString()).durationMs, 133000);
+    QVERIFY(meta.contains(segmentKey(video.url)));
+    QCOMPARE(meta.value(segmentKey(video.url)).title, QString("First"));
+    QCOMPARE(meta.value(segmentKey(video.url)).artist, QString("The Band"));
+    QCOMPARE(meta.value(segmentKey(video.url)).album, QString("The Album"));
+    QCOMPARE(meta.value(segmentKey(video.url)).durationMs, 133000);
 }
 
 void UrlImportDialogTest::workingStatusNamesTheExpansion()
@@ -930,11 +964,11 @@ void UrlImportDialogTest::rowContextMenuEditsMetadata()
     dialog->findChild<QPushButton*>("addButton")->click();
     QCOMPARE(spy.count(), 1);
     const QHash<QString, TrackMeta> meta = sourceMeta(spy);
-    QCOMPARE(meta.value(v1.toString()).title, QString("Renamed"));
-    QCOMPARE(meta.value(v1.toString()).artist, QString("The Band"));
-    QCOMPARE(meta.value(v1.toString()).album, QString("Old Album"));
-    QCOMPARE(meta.value(v2.toString()).title, QString("Second"));
-    QCOMPARE(meta.value(v2.toString()).album, QString(""));
+    QCOMPARE(meta.value(segmentKey(v1)).title, QString("Renamed"));
+    QCOMPARE(meta.value(segmentKey(v1)).artist, QString("The Band"));
+    QCOMPARE(meta.value(segmentKey(v1)).album, QString("Old Album"));
+    QCOMPARE(meta.value(segmentKey(v2)).title, QString("Second"));
+    QCOMPARE(meta.value(segmentKey(v2)).album, QString(""));
 }
 
 void UrlImportDialogTest::cancelEditChangesNothing()
@@ -964,7 +998,7 @@ void UrlImportDialogTest::cancelEditChangesNothing()
     QCOMPARE(row->text(0), QString("First"));
     dialog->findChild<QPushButton*>("addButton")->click();
     QCOMPARE(spy.count(), 1);
-    QCOMPARE(sourceMeta(spy).value(a.url.toString()).title, QString("First"));
+    QCOMPARE(sourceMeta(spy).value(segmentKey(a.url)).title, QString("First"));
 }
 
 void UrlImportDialogTest::bulkEditAppliesToSelectedRows()
@@ -1016,10 +1050,10 @@ void UrlImportDialogTest::bulkEditAppliesToSelectedRows()
     dialog->findChild<QPushButton*>("addButton")->click();
     QCOMPARE(spy.count(), 1);
     const QHash<QString, TrackMeta> meta = sourceMeta(spy);
-    QCOMPARE(meta.value(a.url.toString()).title, QString("First"));
-    QCOMPARE(meta.value(a.url.toString()).album, QString("Bulk Album"));
-    QCOMPARE(meta.value(b.url.toString()).title, QString("Second"));
-    QCOMPARE(meta.value(b.url.toString()).album, QString("Bulk Album"));
+    QCOMPARE(meta.value(segmentKey(a.url)).title, QString("First"));
+    QCOMPARE(meta.value(segmentKey(a.url)).album, QString("Bulk Album"));
+    QCOMPARE(meta.value(segmentKey(b.url)).title, QString("Second"));
+    QCOMPARE(meta.value(segmentKey(b.url)).album, QString("Bulk Album"));
 }
 
 void UrlImportDialogTest::plainSourceEditOverridesFetchedMetadata()
@@ -1064,9 +1098,9 @@ void UrlImportDialogTest::plainSourceEditOverridesFetchedMetadata()
     dialog->findChild<QPushButton*>("addButton")->click();
     QCOMPARE(spy.count(), 1);
     const QHash<QString, TrackMeta> confirmed = sourceMeta(spy);
-    QCOMPARE(confirmed.value(source.toString()).title, QString("Edited Title"));
-    QCOMPARE(confirmed.value(source.toString()).artist, QString("The Artist"));
-    QCOMPARE(confirmed.value(source.toString()).album, QString("The Source Album"));
+    QCOMPARE(confirmed.value(segmentKey(source)).title, QString("Edited Title"));
+    QCOMPARE(confirmed.value(segmentKey(source)).artist, QString("The Artist"));
+    QCOMPARE(confirmed.value(segmentKey(source)).album, QString("The Source Album"));
 }
 
 void UrlImportDialogTest::headAndFailedRowsHaveNoEditMenu()

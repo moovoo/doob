@@ -76,9 +76,9 @@ CurrentPlaylistWidget::CurrentPlaylistWidget(QWidget *parent)
     // playlist (the metadata is the wizard's own re-read; the playlist
     // import reads its sources as a drop does).
     m_wizard = new UrlWizard(this);
-    m_wizard->setSink([this](const QList<QUrl> &sources,
+    m_wizard->setSink([this](const QList<ImportEntry> &entries,
                              const UrlImportDialog::SourceMeta &) {
-        m_pl->importSources(m_pl->currentPlaylistId(), sources);
+        m_pl->importSources(m_pl->currentPlaylistId(), entries);
     });
 
     vlayout->addWidget(m_view, 1);

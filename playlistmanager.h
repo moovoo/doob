@@ -104,22 +104,28 @@ public:
     bool save();
     void load();
 
-    // Import: the tags of every source the item store does not hold are
+    // Import: the tags of every entry the item store does not hold are
     // read on a worker thread; the resulting items land in the playlist on
-    // the GUI thread, in source order. Sources the store already holds are
-    // reused as-is (no file read). A source that repeats an item the
+    // the GUI thread, in entry order. Entries the store already holds are
+    // reused as-is (no file read). An entry that repeats an item the
     // target already holds appends another row — a playlist may repeat
     // an item, no add path dedups. One import at a time: a call while
     // importing() is running is refused (qWarning). An unknown playlist id
-    // or a source list without usable sources is a no-op.
-    // Sources: existing local files (tag read on the worker thread),
+    // or a batch without usable entries is a no-op.
+    // Entries: existing local files (tag read on the worker thread),
     // provider-claimed sources (fetched from their provider on the GUI
-    // thread, sequentially in source order) and plain http(s) stream URLs
-    // (kind Remote, no read). The imported items and rows are persisted as
-    // they arrive (write-through). index (negative to append, the default)
-    // is the row the imported block is inserted at: the items land one by
-    // one in source order, each at index + landed, so the block ends up
-    // exactly where the drop pointed.
+    // thread, sequentially in entry order) and plain http(s) stream URLs
+    // (kind Remote, no read). Each entry's window rides to the store's
+    // ensureItem — a segment of a known source imports as its own item.
+    // The imported items and rows are persisted as they arrive
+    // (write-through). index (negative to append, the default) is the row
+    // the imported block is inserted at: the items land one by one in
+    // entry order, each at index + landed, so the block ends up exactly
+    // where the drop pointed.
+    void importSources(quint64 playlistId, const QList<ImportEntry> &entries,
+                       int index = -1);
+    // The url-only form: every source is its whole item (the default
+    // window) — the CLI and drop paths' shape.
     void importSources(quint64 playlistId, const QList<QUrl> &sources,
                        int index = -1);
     bool importing() const { return m_importing; }
@@ -188,13 +194,13 @@ private:
     // Reads a playlist's item rows (in position order) into pl.items.
     void loadPlaylistItems(QSqlDatabase &db, Playlist &pl);
 
-    // The item that owns the source (the store holds every item); invalid
-    // when the store does not hold it.
-    MediaItem sourceOwner(const QUrl &source) const;
-    // The usable sources in order: existing local files, provider-claimed
+    // The item that owns the entry's segment (the store holds every
+    // item); invalid when the store does not hold it.
+    MediaItem sourceOwner(const ImportEntry &entry) const;
+    // The usable entries in order: existing local files, provider-claimed
     // sources (stored as pasted) and plain http(s) stream URLs — whose
     // store items are built on the spot (no metadata to read).
-    QList<QUrl> normalizeSources(const QList<QUrl> &sources) const;
+    QList<ImportEntry> normalizeEntries(const QList<ImportEntry> &entries) const;
     void appendImportedItem(quint64 id);
     // Appends the sources at the cursor that need no tag read (known to
     // the library or the store; vanished ones are skipped) and finishes
@@ -222,9 +228,9 @@ private:
     PlaylistImportWorker* m_importWorker = nullptr;
     bool m_importing = false;
     quint64 m_importPlaylistId = 0;
-    QList<QUrl> m_importSources;   // the normalized sources, in order
-    int m_importPos = 0;           // next source to append
-    QSet<QString> m_importPending; // sources whose tag read is in flight
+    QList<ImportEntry> m_importEntries;   // the normalized entries, in order
+    int m_importPos = 0;           // next entry to append
+    QSet<QString> m_importPending; // entry keys whose tag read is in flight
     int m_importAt = -1;           // the row the block is inserted at (-1: append)
     int m_importLanded = 0;        // sources already appended (the insert offset)
 

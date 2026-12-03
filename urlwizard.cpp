@@ -7,8 +7,9 @@ UrlWizard::UrlWizard(QWidget *owner)
 {
 }
 
-void UrlWizard::setSink(const std::function<void(const QList<QUrl> &sources,
-                                                 const UrlImportDialog::SourceMeta &metadata)> &sink)
+void UrlWizard::setSink(
+        const std::function<void(const QList<ImportEntry> &entries,
+                                 const UrlImportDialog::SourceMeta &metadata)> &sink)
 {
     m_sink = sink;
 }
@@ -24,9 +25,10 @@ void UrlWizard::open(const QStringList &lines)
     }
     m_dialog = new UrlImportDialog(m_owner);
     connect(m_dialog, &UrlImportDialog::sourcesConfirmed, this,
-            [this](const QList<QUrl> &sources, const UrlImportDialog::SourceMeta &metadata) {
+            [this](const QList<ImportEntry> &entries,
+                   const UrlImportDialog::SourceMeta &metadata) {
                 if (m_sink)
-                    m_sink(sources, metadata);
+                    m_sink(entries, metadata);
             });
     m_dialog->show();
     if (!lines.isEmpty())

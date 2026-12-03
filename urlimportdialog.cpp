@@ -41,6 +41,17 @@ QPixmap rowIconPixmap(const QByteArray &data)
         .scaled(48, 48, Qt::KeepAspectRatio, Qt::SmoothTransformation));
 }
 
+// The batch as whole entries (the fast path: no review, no split —
+// every pasted source is its own item with the default window).
+QList<ImportEntry> wholeEntries(const QList<QUrl> &urls)
+{
+    QList<ImportEntry> out;
+    out.reserve(urls.size());
+    for (const QUrl &url : urls)
+        out.append(ImportEntry{ url });
+    return out;
+}
+
 // The user's edit onto the gathered metadata: the non-empty fields win
 // (an empty field keeps the gathered value — the "leave empty to keep"
 // rule of both the individual and the bulk edit).
@@ -280,6 +291,7 @@ void UrlImportDialog::start(const QStringList &lines)
     m_emptyCollections.clear();
     m_meta.clear();
     m_edits.clear();
+    m_segments.clear();
     m_sections.clear();
     m_confirmed.clear();
     m_listPending = 0;
@@ -297,8 +309,8 @@ void UrlImportDialog::startDiscovery()
             ++m_listPending;
     if (m_listPending == 0) {
         // No claiming provider: no list can hide behind any line — import
-        // the batch as pasted, no review.
-        m_confirmed = m_sources;
+        // the batch as pasted (whole entries), no review.
+        m_confirmed = wholeEntries(m_sources);
         emit sourcesConfirmed(m_confirmed, {});
         accept();
         return;
@@ -359,8 +371,8 @@ void UrlImportDialog::onDiscoveryDone()
     if (m_lists.isEmpty() && m_failed.isEmpty()
         && m_emptyCollections.isEmpty()) {
         // No collection anywhere (and no failed read): import the batch
-        // as pasted, no review.
-        m_confirmed = m_sources;
+        // as pasted (whole entries), no review.
+        m_confirmed = wholeEntries(m_sources);
         emit sourcesConfirmed(m_confirmed, {});
         accept();
         return;
@@ -540,7 +552,11 @@ void UrlImportDialog::populateReview()
         head->setCheckState(0, Qt::Checked);
         for (const Row &row : section.rows) {
             QTreeWidgetItem* item = new QTreeWidgetItem(head);
-            item->setData(0, Qt::UserRole, row.url.toString());
+            // The row's entry (its url plus the window a split gives it —
+            // the whole source for a fresh row): the selection and the
+            // metadata bookkeeping key on it.
+            item->setData(0, Qt::UserRole,
+                          QVariant::fromValue(ImportEntry{ row.url }));
             item->setText(0, row.title);
             item->setText(1, row.artist);
             item->setText(2, row.album);
@@ -650,25 +666,29 @@ void UrlImportDialog::onVisibleSelectNoneClicked()
     setVisibleRowsChecked(Qt::Unchecked);
 }
 
-QSet<QString> UrlImportDialog::checkedKeys() const
+QList<ImportEntry> UrlImportDialog::checkedEntries() const
 {
-    QSet<QString> keys;
+    QList<ImportEntry> out;
+    QSet<QString> seen;
     for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
         QTreeWidgetItem* head = m_tree->topLevelItem(i);
         for (int j = 0; j < head->childCount(); ++j) {
             QTreeWidgetItem* item = head->child(j);
             // The failed rows are not checkable (and never counted).
-            if ((item->flags() & Qt::ItemIsUserCheckable) != 0
-                && item->checkState(0) == Qt::Checked)
-                keys.insert(item->data(0, Qt::UserRole).toString());
+            if ((item->flags() & Qt::ItemIsUserCheckable) == 0
+                || item->checkState(0) != Qt::Checked)
+                continue;
+            const ImportEntry entry =
+                item->data(0, Qt::UserRole).value<ImportEntry>();
+            // A video the batch already carries is kept once (the first
+            // position wins — tree order is batch order).
+            if (seen.contains(entry.key()))
+                continue;
+            seen.insert(entry.key());
+            out.append(entry);
         }
     }
-    return keys;
-}
-
-QList<QUrl> UrlImportDialog::checkedSources() const
-{
-    return ListExpander::apply(m_sources, m_lists, checkedKeys());
+    return out;
 }
 
 QHash<QString, TrackMeta> UrlImportDialog::sourceMeta() const
@@ -684,10 +704,16 @@ QHash<QString, TrackMeta> UrlImportDialog::sourceMeta() const
             meta.artist = video.artist;
             meta.album = video.album;
             meta.durationMs = video.durationMs;
-            out.insert(video.url.toString(), meta);
+            // The entry key (a plain source keeps its url string with
+            // the default window) — the confirmed payload's keys.
+            out.insert(segmentKey(video.url), meta);
         }
     }
     for (auto it = m_meta.cbegin(); it != m_meta.cend(); ++it)
+        out.insert(segmentKey(QUrl(it.key())), it.value());
+    // The split rows' derived metadata (the window's duration, the
+    // suffixed title) — a split row's key is not in the lists above.
+    for (auto it = m_segments.cbegin(); it != m_segments.cend(); ++it)
         out.insert(it.key(), it.value());
     // The review's metadata edits (a row's own, the selected rows'
     // bulk): the fields the user set win over what the wizard read.
@@ -698,7 +724,7 @@ QHash<QString, TrackMeta> UrlImportDialog::sourceMeta() const
 
 void UrlImportDialog::updateAddButton()
 {
-    const qsizetype count = checkedSources().size();
+    const qsizetype count = checkedEntries().size();
     m_addButton->setEnabled(count > 0);
     m_addButton->setText(count > 0
         ? QStringLiteral("Add %1 item%2").arg(count).arg(count == 1 ? "" : "s")
@@ -782,8 +808,9 @@ void UrlImportDialog::editRows(const QList<QTreeWidgetItem*> &rows)
     if (rows.size() == 1) {
         // A solo edit is prefilled with the row's effective metadata
         // (what the wizard read plus the edits applied so far).
-        const QString key = rows.first()->data(0, Qt::UserRole).toString();
-        base = sourceMeta().value(key);
+        const ImportEntry entry =
+            rows.first()->data(0, Qt::UserRole).value<ImportEntry>();
+        base = sourceMeta().value(entry.key());
         subject = base.title.isEmpty() ? rows.first()->text(0) : base.title;
     } else {
         // A bulk edit starts empty: an empty field keeps the row's value.
@@ -800,9 +827,10 @@ void UrlImportDialog::editRows(const QList<QTreeWidgetItem*> &rows)
             return; // every field kept: nothing to apply
         m_populating = true;
         for (QTreeWidgetItem* row : rows) {
-            const QString key = row->data(0, Qt::UserRole).toString();
-            patchMeta(m_edits[key], patch);
-            const TrackMeta meta = sourceMeta().value(key);
+            const ImportEntry entry =
+                row->data(0, Qt::UserRole).value<ImportEntry>();
+            patchMeta(m_edits[entry.key()], patch);
+            const TrackMeta meta = sourceMeta().value(entry.key());
             // The title column keeps its url/file-name fallback for a
             // row with no title at all.
             if (!meta.title.isEmpty())
@@ -820,7 +848,7 @@ void UrlImportDialog::editRows(const QList<QTreeWidgetItem*> &rows)
 
 void UrlImportDialog::onReviewAddClicked()
 {
-    m_confirmed = checkedSources();
+    m_confirmed = checkedEntries();
     if (m_confirmed.isEmpty())
         return;
     emit sourcesConfirmed(m_confirmed, sourceMeta());

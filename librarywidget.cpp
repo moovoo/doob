@@ -144,9 +144,9 @@ LibraryWidget::LibraryWidget(QWidget *parent)
     // second trigger): the shared plumbing routes its confirmed sources —
     // with the metadata the wizard already read — to the library import.
     m_wizard = new UrlWizard(this);
-    m_wizard->setSink([this](const QList<QUrl> &sources,
+    m_wizard->setSink([this](const QList<ImportEntry> &entries,
                              const UrlImportDialog::SourceMeta &metadata) {
-        m_manager->addFiles(sources, metadata);
+        m_manager->addFiles(entries, metadata);
     });
 
     // One source model, two presentations: the flat table (List mode,

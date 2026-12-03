@@ -716,7 +716,7 @@ void PlaylistManager::reset()
     if (m_importing) {
         m_importing = false;
         m_importPlaylistId = 0;
-        m_importSources.clear();
+        m_importEntries.clear();
         m_importPos = 0;
         m_importPending.clear();
         m_importAt = -1;
@@ -1130,10 +1130,12 @@ void PlaylistManager::applyStoredIndices()
     }
 }
 
-MediaItem PlaylistManager::sourceOwner(const QUrl &source) const
+MediaItem PlaylistManager::sourceOwner(const ImportEntry &entry) const
 {
-    // The store holds every item (library and standalone): one lookup.
-    return MediaItemStore::getInstance()->findBySource(source);
+    // The store holds every item (library and standalone): one lookup —
+    // the entry's exact segment (a whole entry is the [0, 0) item).
+    return MediaItemStore::getInstance()
+        ->findSegment(entry.url, entry.startMs, entry.endMs);
 }
 
 void PlaylistManager::appendImportedItem(quint64 id)
@@ -1167,23 +1169,23 @@ void PlaylistManager::appendImportedItem(quint64 id)
 
 void PlaylistManager::advanceImport()
 {
-    while (m_importPos < m_importSources.size()) {
-        const QUrl source = m_importSources.at(m_importPos);
-        if (m_importPending.contains(source.toString()))
+    while (m_importPos < m_importEntries.size()) {
+        const ImportEntry entry = m_importEntries.at(m_importPos);
+        if (m_importPending.contains(entry.key()))
             break;  // wait for its tag read / metadata fetch
         // Re-look-up: the owner could have appeared (concurrent add) or
         // vanished (concurrent removal) since the dispatch-time check; a
         // vanished owner contributes no row.
-        const MediaItem owner = sourceOwner(source);
+        const MediaItem owner = sourceOwner(entry);
         if (owner.isValid())
             appendImportedItem(owner.id);
         ++m_importPos;
     }
-    if (m_importPos >= m_importSources.size()) {
+    if (m_importPos >= m_importEntries.size()) {
         finishImport();
         return;
     }
-    // The cursor is stopped at a pending source: if it is a provider
+    // The cursor is stopped at a pending entry: if it is a provider
     // source, start its fetch (a local read is the worker's, already
     // dispatched in order).
     fetchNextProviderSource();
@@ -1191,24 +1193,24 @@ void PlaylistManager::advanceImport()
 
 void PlaylistManager::fetchNextProviderSource()
 {
-    const QUrl source = m_importSources.at(m_importPos);
-    if (!m_importPending.contains(source.toString()))
+    const ImportEntry entry = m_importEntries.at(m_importPos);
+    if (!m_importPending.contains(entry.key()))
         return;
-    if (source.isLocalFile())
+    if (entry.url.isLocalFile())
         return;  // the worker is reading it
-    SourceProvider* provider = SourceManager::getInstance()->providerFor(source);
+    SourceProvider* provider = SourceManager::getInstance()->providerFor(entry.url);
     if (provider == nullptr) {
         // The provider vanished after the dispatch-time claim: the source
         // cannot be read (it is skipped, like a vanished file).
-        m_importPending.remove(source.toString());
+        m_importPending.remove(entry.key());
         ++m_importPos;
         advanceImport();
         return;
     }
     // Sequential: only the fetch at the cursor is in flight, so the reads
-    // resolve in source order and the cursor math stays intact.
-    provider->fetchMetadata(source, [this, source](const TrackMeta &meta) {
-        onImportSourceRead(source, meta);
+    // resolve in entry order and the cursor math stays intact.
+    provider->fetchMetadata(entry.url, [this, entry](const TrackMeta &meta) {
+        onImportSourceRead(entry.url, meta);
     });
 }
 
@@ -1219,7 +1221,7 @@ void PlaylistManager::finishImport()
     const quint64 playlistId = m_importPlaylistId;
     m_importing = false;
     m_importPlaylistId = 0;
-    m_importSources.clear();
+    m_importEntries.clear();
     m_importPos = 0;
     m_importPending.clear();
     // Nothing to save: the imported items (ensureItem) and the playlist
@@ -1227,34 +1229,39 @@ void PlaylistManager::finishImport()
     emit importFinished(playlistId);
 }
 
-QList<QUrl> PlaylistManager::normalizeSources(const QList<QUrl> &sources) const
+QList<ImportEntry> PlaylistManager::normalizeEntries(
+        const QList<ImportEntry> &entries) const
 {
-    // Keep the usable sources: existing local files, sources a provider
+    // Keep the usable entries: existing local files, sources a provider
     // claims (stored as pasted) and plain http(s) stream URLs — the one
-    // classification, shared with the library adds and the store.
-    QList<QUrl> normalized;
-    for (const QUrl &source : sources) {
+    // classification, shared with the library adds and the store. The
+    // window rides through untouched.
+    QList<ImportEntry> normalized;
+    for (const ImportEntry &entry : entries) {
         const SourceManager::ClassifiedSource c =
-            SourceManager::getInstance()->classify(source);
+            SourceManager::getInstance()->classify(entry.url);
         if (c.kind == SourceManager::SourceKind::Rejected)
             continue;
-        normalized.append(c.url);
+        ImportEntry usable = entry;
+        usable.url = c.url;
+        normalized.append(usable);
     }
     // A plain stream URL has no metadata to read: build its item now (the
-    // cursor appends it in source order; the queued worker reads cannot
+    // cursor appends it in entry order; the queued worker reads cannot
     // land before this returns).
-    for (const QUrl &source : normalized) {
-        if (source.isLocalFile() || sourceOwner(source).isValid())
+    for (const ImportEntry &entry : normalized) {
+        if (entry.url.isLocalFile() || sourceOwner(entry).isValid())
             continue;
-        if (SourceManager::getInstance()->providerFor(source) != nullptr)
+        if (SourceManager::getInstance()->providerFor(entry.url) != nullptr)
             continue;
-        MediaItemStore::getInstance()->ensureItem(source, TrackMeta());
+        MediaItemStore::getInstance()
+            ->ensureItem(entry.url, TrackMeta(), entry.startMs, entry.endMs);
     }
     return normalized;
 }
 
-void PlaylistManager::importSources(quint64 playlistId, const QList<QUrl> &sources,
-                                    int index)
+void PlaylistManager::importSources(quint64 playlistId,
+                                    const QList<ImportEntry> &entries, int index)
 {
     if (m_importing) {
         qWarning("PlaylistManager::importSources: an import is already running");
@@ -1264,25 +1271,25 @@ void PlaylistManager::importSources(quint64 playlistId, const QList<QUrl> &sourc
     if (pl == nullptr)
         return;
 
-    const QList<QUrl> normalized = normalizeSources(sources);
+    const QList<ImportEntry> normalized = normalizeEntries(entries);
     if (normalized.isEmpty())
         return;
 
-    // Only sources the store does not hold need a read; the rest are
+    // Only entries the store does not hold need a read; the rest are
     // reused as-is (no I/O for them). Local files go to the worker;
     // provider sources are fetched from advanceImport, in cursor order.
     QSet<QString> pending;
     QList<QUrl> toRead;
-    for (const QUrl &source : normalized) {
-        if (sourceOwner(source).isValid())
+    for (const ImportEntry &entry : normalized) {
+        if (sourceOwner(entry).isValid())
             continue;
-        pending.insert(source.toString());
-        if (source.isLocalFile())
-            toRead.append(source);
+        pending.insert(entry.key());
+        if (entry.url.isLocalFile())
+            toRead.append(entry.url);
     }
 
     m_importPlaylistId = playlistId;
-    m_importSources = normalized;
+    m_importEntries = normalized;
     m_importPos = 0;
     m_importPending = std::move(pending);
     m_importAt = index < 0 ? -1
@@ -1300,29 +1307,49 @@ void PlaylistManager::importSources(quint64 playlistId, const QList<QUrl> &sourc
     advanceImport();
 }
 
+void PlaylistManager::importSources(quint64 playlistId, const QList<QUrl> &sources,
+                                    int index)
+{
+    QList<ImportEntry> entries;
+    entries.reserve(sources.size());
+    for (const QUrl &source : sources)
+        entries.append(ImportEntry{ source });
+    importSources(playlistId, entries, index);
+}
+
 void PlaylistManager::onImportSourceRead(const QUrl &source, const TrackMeta &meta)
 {
     // The worker reads in dispatch order and the cursor stops at a pending
-    // source, so this read is always the one for the source at the cursor.
-    if (m_importPos < m_importSources.size()
-        && m_importSources.at(m_importPos) == source) {
+    // entry, so this read is always the one for the entry at the cursor.
+    if (m_importPos < m_importEntries.size()
+        && m_importEntries.at(m_importPos).url == source) {
+        const ImportEntry entry = m_importEntries.at(m_importPos);
         if (meta.isEmpty()) {
             // A failed provider fetch: the source contributes no row
             // (like a vanished file) — never an empty-metadata item.
             qWarning("PlaylistManager::importSources: metadata fetch "
                      "failed for %s", qPrintable(source.toString()));
         } else {
-            const MediaItem item =
-                MediaItemStore::getInstance()->ensureItem(source, meta);
+            const MediaItem item = MediaItemStore::getInstance()
+                                       ->ensureItem(entry.url, meta,
+                                                    entry.startMs, entry.endMs);
             if (item.isValid())
                 appendImportedItem(item.id);
         }
+        m_importPending.remove(entry.key());
         ++m_importPos;
     } else {
         qWarning("PlaylistManager::importSources: read for %s arrived out "
                  "of order, skipping", qPrintable(source.toString()));
+        // Release the first pending entry that names this url, so the
+        // cursor is not held on it.
+        for (const ImportEntry &e : m_importEntries) {
+            if (m_importPending.contains(e.key()) && e.url == source) {
+                m_importPending.remove(e.key());
+                break;
+            }
+        }
     }
-    m_importPending.remove(source.toString());
     advanceImport();
 }
 

@@ -74,13 +74,13 @@ PlaylistsWidget::PlaylistsWidget(QWidget *parent)
     // The wizard's sink: confirmed sources land in the tab that is
     // displayed when the user confirms the review.
     m_wizard = new UrlWizard(this);
-    m_wizard->setSink([this](const QList<QUrl> &sources,
+    m_wizard->setSink([this](const QList<ImportEntry> &entries,
                              const UrlImportDialog::SourceMeta &) {
         QWidget *tab = m_tabs->currentWidget();
         if (tab == nullptr)
             return;
         m_pl->importSources(static_cast<quint64>(
-            tab->property("playlistId").toULongLong()), sources);
+            tab->property("playlistId").toULongLong()), entries);
     });
 
     vlayout->addWidget(m_tabs, 1);

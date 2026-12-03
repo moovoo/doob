@@ -43,15 +43,21 @@ public:
     // thread); plain http(s) stream URLs need no read and are added
     // synchronously (kind Remote). The item (if new) arrives via
     // itemAdded(). No-op for missing files, unclaimed non-local sources
-    // and for sources already in the library; a source the store holds
+    // and for segments already in the library; a segment the store holds
     // without the flag (imported into a playlist before) is added under
-    // the same id. `metadata` maps a source's string form to metadata the
-    // caller already holds (the import wizard's review gathered it from
-    // the list's own listing): such a source is imported straight from it
+    // the same id. `metadata` maps an entry key to metadata the caller
+    // already holds (the import wizard's review gathered it from the
+    // list's own listing): such an entry is imported straight from it
     // (synchronously, no provider re-fetch — the wizard already did the
     // reading); a claimed source without provided metadata is fetched as
-    // usual, and a failed fetch skips it (a re-add can retry).
-    void addFile(const QUrl &source) { addFiles({ source }); }
+    // usual, and a failed fetch skips it (a re-add can retry). Each
+    // entry's window rides to the store — a segment of a known source
+    // lands as its own item.
+    void addFile(const QUrl &source) { addFiles({ ImportEntry{ source } }); }
+    void addFiles(const QList<ImportEntry> &entries,
+                  const QHash<QString, TrackMeta> &metadata = {});
+    // The url-only form: every source is its whole item (the default
+    // window) — the drop and scan paths' shape.
     void addFiles(const QList<QUrl> &sources,
                   const QHash<QString, TrackMeta> &metadata = {});
     // Asynchronous: enumerates the directory (recursively) on the worker
@@ -125,20 +131,27 @@ private:
 
     explicit LibraryManager(QObject *parent = nullptr);
 
-    // Normalizes the source and checks it is usable and not yet in the
-    // library: an existing local file, a provider-claimed source (stored
-    // as pasted) or a plain http(s) stream URL. Returns an empty QUrl when
-    // the source should not be added.
-    QUrl newSource(const QUrl &source) const;
+    // Normalizes the entry's source and checks it is usable and its
+    // segment not yet in the library: an existing local file, a
+    // provider-claimed source (stored as pasted) or a plain http(s)
+    // stream URL. Returns an empty QUrl when the entry should not be
+    // added.
+    QUrl newSource(const ImportEntry &entry) const;
     void startOperation(Operation op);
     // The worker's finished signal plus every in-flight provider fetch
     // must have landed before the operation ends.
     void checkOperationFinished();
     // Dispatches a provider fetch on the GUI thread (the provider object
     // is GUI-threaded; the worker never touches it).
-    void fetchProviderSource(const QUrl &source);
+    void fetchProviderSource(const ImportEntry &entry);
+    // Lands one entry's read result: the item (if new) with its window,
+    // the library flag, the signal.
+    void onSourceReadEntry(const ImportEntry &entry, const TrackMeta &meta);
 
 private slots:
+    // A local file's read landed (the worker's, in dispatch order): the
+    // entries awaiting it are imported with their windows; a read with no
+    // waiting entry (a scan / sync add) is a whole item.
     void onSourceRead(const QUrl &source, const TrackMeta &meta);
     // A library item's file disappeared from a synced directory.
     void onItemGone(quint64 id);
@@ -161,6 +174,10 @@ private:
     // an operation has no local files) plus the in-flight provider fetches.
     bool m_workerDone = true;
     int m_providerPending = 0;
+    // The add operation's local reads in flight: the url's string form to
+    // the entries awaiting its result (a split file's segments share one
+    // read — each lands as its own item). Empty outside an add.
+    QHash<QString, QList<ImportEntry>> m_pendingEntries;
     // The read-only operation's state (the Read operation is the only one
     // with callbacks): the progress/finished callbacks and the result
     // collected from the worker's per-file reads.
