@@ -298,6 +298,7 @@ void UrlImportDialog::start(const QStringList &lines)
     m_metaPending = 0;
     m_metaTotal = 0;
     m_lastFound.clear();
+    m_discoveryDone = false;
     m_cancelled = false;
     startDiscovery();
 }
@@ -368,17 +369,33 @@ void UrlImportDialog::onDiscoveryDone()
 {
     if (m_cancelled)
         return;
+    m_discoveryDone = true;
+    finishIfReady();
+}
+
+// The flow's end, decided when the discovery is done and every metadata
+// fetch has landed: a batch with nothing to review (no list, no failed
+// read, no empty collection, and no fetched metadata — the plain
+// sources' fetches came back empty) fast-paths to the confirmation;
+// otherwise the review is shown (a fetched plain source's row carries
+// its metadata — editable, splittable). The decision lives here because
+// neither callback alone can decide it: a list answer starts its plain
+// source's metadata fetch, which may outlive the discovery's done (a
+// synchronous fetchList answers before it fires at all).
+void UrlImportDialog::finishIfReady()
+{
+    if (!m_discoveryDone || m_metaPending > 0)
+        return; // the last metadata is still on its way
     if (m_lists.isEmpty() && m_failed.isEmpty()
-        && m_emptyCollections.isEmpty()) {
-        // No collection anywhere (and no failed read): import the batch
-        // as pasted (whole entries), no review.
+            && m_emptyCollections.isEmpty() && m_meta.isEmpty()) {
+        // Nothing to review: import the batch as pasted (whole entries),
+        // no review.
         m_confirmed = wholeEntries(m_sources);
         emit sourcesConfirmed(m_confirmed, {});
         accept();
         return;
     }
-    if (m_metaPending == 0)
-        showReview();
+    showReview();
 }
 
 void UrlImportDialog::startMetadataFetch(const QUrl &url)
@@ -406,12 +423,10 @@ void UrlImportDialog::onMetadataFetched(const QUrl &url, const TrackMeta &meta)
     if (!meta.isEmpty())
         m_meta[url.toString()] = meta;
     updateWorkingStatus();
-    // The review is shown by onDiscoveryDone: the discovery's done fires
-    // after every metadata callback has landed (a provider may answer
-    // synchronously, so the count alone cannot decide completion there),
-    // and a batch with no list behind its claimed urls fast-paths to the
-    // confirmation without a review (the fetched metadata is discarded
-    // with it — the import reads it again).
+    // The end of the flow (the review, or the fast path) is decided once
+    // the discovery and every metadata fetch are done: finishIfReady,
+    // called from both callbacks — the last one to land decides.
+    finishIfReady();
 }
 
 void UrlImportDialog::updateWorkingStatus()

@@ -359,9 +359,16 @@
   all fetches are **started** and answered, so a synchronous provider
   cannot fire it early), then the metadata of every non-list source is
   fetched (`fetchMetadata`, to fill its review row). A batch with no
-  claimed url, or with no collection behind its claimed urls (no list,
-  no failed read, no empty collection), fast-paths: confirmed
-  immediately, no review. Stage 3 (review): a tree of
+  claimed url, or with no collection behind its claimed urls and nothing
+  fetched for them (no list, no failed read, no empty collection, and
+  the plain sources' metadata fetches came back empty), fast-paths:
+  confirmed immediately, no review. A claimed plain source whose
+  metadata DID land gets its row in the review's "Other sources" section
+  instead — the end of the flow is decided once the discovery and every
+  metadata fetch have landed (a list answer starts a metadata fetch that
+  may outlive the discovery's done, so neither callback alone decides),
+  and the review never appears before all rows' fields are in hand.
+  Stage 3 (review): a tree of
   sections — one per discovered list (titled "Title  (N)"), its videos
   as rows from the list's own listing (`ListVideo`'s title/artist/
   album/duration — no per-video fetch), a section with no rows for a

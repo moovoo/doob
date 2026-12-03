@@ -89,6 +89,8 @@ private slots:
     void confirmedEntriesCarryDefaultWindows();
     void fastPathWithoutProviders();
     void fastPathWhenNoListBehindClaimedUrls();
+    void claimedPlainSourceWithMetadataGetsTheReview();
+    void reviewWaitsForThePlainSourcesMetadata();
     void failedListShownInReviewNotImported();
     void emptyCollectionShownAsEmptySection();
     void failedListMixedWithGoodList();
@@ -307,10 +309,10 @@ void UrlImportDialogTest::fastPathWithoutProviders()
 void UrlImportDialogTest::fastPathWhenNoListBehindClaimedUrls()
 {
     // A claimed url whose fetchList comes back empty references no
-    // collection: it imports as pasted, no review.
+    // collection, and whose metadata fetch came back empty too: nothing
+    // to review — it imports as pasted, no review.
     const QUrl source("https://music.example.com/watch?v=1");
     m_provider.m_urls = { source.toString() };
-    m_provider.m_meta[source.toString()].title = "A Track";
     QVERIFY(SourceManager::getInstance()->registerProvider(&m_provider));
 
     UrlImportDialog* dialog = openDialog();
@@ -319,6 +321,82 @@ void UrlImportDialogTest::fastPathWhenNoListBehindClaimedUrls()
 
     QCOMPARE(spy.count(), 1);
     QCOMPARE(confirmed(spy), QList<QUrl>({ source }));
+}
+
+void UrlImportDialogTest::claimedPlainSourceWithMetadataGetsTheReview()
+{
+    // A claimed url whose fetchList comes back empty (no collection) but
+    // whose metadata fetch landed: no fast path — the review shows its
+    // row under "Other sources" with the fetched fields, confirmed with
+    // them on the Add.
+    const QUrl source("https://music.example.com/watch?v=1");
+    m_provider.m_urls = { source.toString() };
+    TrackMeta meta;
+    meta.title = QStringLiteral("A Track");
+    meta.artist = QStringLiteral("The Band");
+    meta.durationMs = 200000;
+    m_provider.m_meta[source.toString()] = meta;
+    QVERIFY(SourceManager::getInstance()->registerProvider(&m_provider));
+
+    UrlImportDialog* dialog = openDialog();
+    QSignalSpy spy(dialog, &UrlImportDialog::sourcesConfirmed);
+    submit(dialog, { source.toString() });
+
+    QCOMPARE(stage(dialog), 2);
+    QCOMPARE(spy.count(), 0);
+    QTreeWidget* t = tree(dialog);
+    QCOMPARE(t->topLevelItemCount(), 1);
+    QCOMPARE(t->topLevelItem(0)->text(0), QString("Other sources  (1)"));
+    QTreeWidgetItem* row = t->topLevelItem(0)->child(0);
+    QCOMPARE(row->text(0), QString("A Track"));
+    QCOMPARE(row->text(1), QString("The Band"));
+
+    dialog->findChild<QPushButton*>("addButton")->click();
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(confirmed(spy), QList<QUrl>({ source }));
+    const QHash<QString, TrackMeta> confirmed = sourceMeta(spy);
+    QVERIFY(confirmed.contains(segmentKey(source)));
+    QCOMPARE(confirmed.value(segmentKey(source)).title, QString("A Track"));
+    QCOMPARE(confirmed.value(segmentKey(source)).durationMs, 200000);
+}
+
+void UrlImportDialogTest::reviewWaitsForThePlainSourcesMetadata()
+{
+    // A batch of a list and a plain source with an async provider: the
+    // review shows only once the discovery AND the plain source's
+    // metadata have both landed (the last list answer starts a metadata
+    // fetch that outlives the discovery's done — neither callback alone
+    // can decide completion).
+    const QUrl plain("https://music.example.com/watch?v=9");
+    const QUrl listUrl("https://music.example.com/watch?v=1&list=L1");
+    m_provider.m_urls = { plain.toString(), listUrl.toString() };
+    m_provider.m_async = true;
+    TrackMeta meta;
+    meta.title = QStringLiteral("A Track");
+    m_provider.m_meta[plain.toString()] = meta;
+    ListEntries list;
+    list.title = QStringLiteral("The List");
+    list.videos = { ListVideo(QUrl("https://music.example.com/watch?v=1")) };
+    m_provider.m_lists[listUrl.toString()] = list;
+    QVERIFY(SourceManager::getInstance()->registerProvider(&m_provider));
+
+    UrlImportDialog* dialog = openDialog();
+    QSignalSpy spy(dialog, &UrlImportDialog::sourcesConfirmed);
+    submit(dialog, { plain.toString(), listUrl.toString() });
+
+    // The review lands once everything has: the list's section and the
+    // "Other sources" row with the fetched metadata.
+    QTRY_COMPARE_WITH_TIMEOUT(stage(dialog), 2, 5000);
+    QTreeWidget* t = tree(dialog);
+    QCOMPARE(t->topLevelItemCount(), 2);
+    QCOMPARE(t->topLevelItem(0)->text(0), QString("The List  (1)"));
+    QCOMPARE(t->topLevelItem(1)->text(0), QString("Other sources  (1)"));
+    QCOMPARE(t->topLevelItem(1)->child(0)->text(0), QString("A Track"));
+
+    dialog->findChild<QPushButton*>("addButton")->click();
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(confirmed(spy),
+             QList<QUrl>({ QUrl("https://music.example.com/watch?v=1"), plain }));
 }
 
 void UrlImportDialogTest::failedListShownInReviewNotImported()

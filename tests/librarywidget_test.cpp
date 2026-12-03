@@ -419,7 +419,8 @@ void LibraryWidgetTest::addUrlAddsProviderSource()
 {
     // A source a registered provider claims is fetched from the provider
     // and added as a Plugin-kind item with the claimant recorded. No list
-    // behind it: the wizard takes the fast path.
+    // behind it, but its metadata fetch landed: the review shows its row
+    // under "Other sources" — confirm it.
     UrlTestProvider provider(this);
     const QUrl source("https://music.example.com/watch?v=1");
     provider.m_urls = { source.toString() };
@@ -432,6 +433,12 @@ void LibraryWidgetTest::addUrlAddsProviderSource()
     UrlImportDialog* dialog = openUrlWizard(w);
     QVERIFY(dialog != nullptr);
     submitWizard(dialog, { source.toString() });
+
+    QTreeWidget* tree = dialog->findChild<QTreeWidget*>("reviewTree");
+    QCOMPARE(tree->topLevelItem(0)->text(0), QString("Other sources  (1)"));
+    QCOMPARE(tree->topLevelItem(0)->child(0)->text(0),
+             QString("Provider Track"));
+    dialog->findChild<QPushButton*>("addButton")->click();
 
     QTRY_COMPARE_WITH_TIMEOUT(m_manager->count(), 1, 10000);
     QTRY_VERIFY_WITH_TIMEOUT(!m_manager->busy(), 10000);

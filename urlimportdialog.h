@@ -150,6 +150,12 @@ private:
     void startDiscovery();
     void onSourceList(const QUrl &url, const SourceProvider::ListEntries &entries);
     void onDiscoveryDone();
+    // The flow's end (the discovery done and every metadata fetch
+    // landed): the fast path to the confirmation when there is nothing
+    // to review, else the review. Neither callback alone can decide it
+    // — a list answer starts a metadata fetch that may outlive the
+    // discovery's done — so both call here.
+    void finishIfReady();
     void startMetadataFetch(const QUrl &url);
     void onMetadataFetched(const QUrl &url, const TrackMeta &meta);
     void updateWorkingStatus();
@@ -226,6 +232,7 @@ private:
     int m_listPending = 0;  // fetchList calls in flight
     int m_metaPending = 0;  // fetchMetadata calls in flight
     int m_metaTotal = 0;
+    bool m_discoveryDone = false;  // the discovery's done has fired
     QString m_lastFound;    // the last list the working status reported
     bool m_cancelled = false;
 };
