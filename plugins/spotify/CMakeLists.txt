@@ -105,12 +105,15 @@ find_package(Qt${QT_VERSION_MAJOR} REQUIRED
 # floating URL (no version-pinned path), so the fetch is pinned by
 # hash: a new SDK from Spotify fails the configure until the pin (and
 # the page, which tracks the SDK's v1.10.0 quirks) is deliberately
-# updated. A previous fetch is reused (reconfigures stay offline), and
+# updated — Spotify re-minifies their own bundle now and then without
+# bumping the version the file self-declares (v1.10.0-fdb5022 keeps
+# the same API surface; the pin moved 2026-12-05 for that rebuild).
+# A previous fetch is reused (reconfigures stay offline), and
 # a local copy wins for proxies/offline machines: -DSpotifySdkFile=...
 set(SpotifySdkUrl "https://sdk.scdn.co/spotify-player.js"
     CACHE STRING "The Web Playback SDK download URL")
 set(SpotifySdkHash
-    "SHA256=1e1cd93a4e8409c1736e3067398de64916556355a103d1c6341ebd2df10fa347"
+    "SHA256=ee8ac8691e7a01e80e0e60a00997d45571f3143b96dd86e951e31e904447f9d5"
     CACHE STRING "The expected hash of the SDK bundle")
 set(SpotifySdkFile "" CACHE FILEPATH
     "A local sdk.js to use instead of the download")
