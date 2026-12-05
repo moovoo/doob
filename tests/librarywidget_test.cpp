@@ -38,6 +38,7 @@
 #include "sourcemanager.h"
 #include "taggedfile.h"
 #include "testsupport.h"
+#include "trimsplitdialog.h"
 #include "urlimportdialog.h"
 
 namespace {
@@ -139,6 +140,7 @@ private slots:
     void busyDisablesButtonsAndShowsSpinner();
     void registeredInLayoutManager();
     void contextMenuOffersEditMetadata();
+    void contextMenuSplitTrimCreatesSegments();
     void contextMenuBulkEditPassesSelectedIds();
     void contextMenuEditMetadataDisabledWithNoSelection();
     void contextMenuSlotShowsInEditMode();
@@ -1076,6 +1078,61 @@ void LibraryWidgetTest::registeredInLayoutManager()
     QCOMPARE(w->widgetId(), LibraryWidget::id);
     QCOMPARE(w->widgetTitle(), LibraryWidget::title);
     delete w;
+}
+
+void LibraryWidgetTest::contextMenuSplitTrimCreatesSegments()
+{
+    // A library row's "Split / Trim…" opens the dialog seeded with the
+    // item; the accepted trim lands as a sibling library item sharing the
+    // source (the row itself stays).
+    const MediaItem item = addTempFile("song.mp3");
+
+    TestLibraryWidget w;
+    w.show();
+    MediaListView *list = w.listView();
+    QCOMPARE(list->rowCount(), 1);
+    list->selectRow(0);
+
+    LayoutManager::getInstance()->setEditMode(false);
+    sendRowContextMenu(list);
+
+    QMenu *menu = findRowMenu(&w);
+    if (menu == nullptr) {
+        QFAIL("row context menu did not appear");
+        return;
+    }
+    QAction *split = nullptr;
+    for (QAction *a : menu->actions()) {
+        if (a->text() == "Split / Trim...")
+            split = a;
+    }
+    if (split == nullptr) {
+        QFAIL("no \"Split / Trim...\" action");
+        return;
+    }
+    QVERIFY(split->isEnabled());
+    split->trigger();
+
+    TrimSplitDialog *dialog = w.findChild<TrimSplitDialog*>();
+    QVERIFY(dialog != nullptr);
+    // A trim: play from 0:30 to the end (the junk file's duration is
+    // unknown — the end-based options are off, only the start is offered).
+    dialog->findChild<QLineEdit*>("startEdit")->setText("0:30");
+    dialog->findChild<QPushButton*>("okButton")->click();
+
+    // The segment landed: the library holds the original plus the trim.
+    QCOMPARE(m_manager->count(), 2);
+    QVERIFY(m_manager->contains(item.id));
+    bool foundTrim = false;
+    for (const MediaItem &it : m_manager->items()) {
+        if (it.id == item.id)
+            continue;
+        foundTrim = true;
+        QCOMPARE(it.source, item.source);
+        QCOMPARE(it.startMs, qint64(30000));
+        QCOMPARE(it.endMs, qint64(0));
+    }
+    QVERIFY(foundTrim);
 }
 
 void LibraryWidgetTest::sendRowContextMenu(QAbstractItemView *view)

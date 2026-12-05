@@ -337,7 +337,18 @@
   the tree modes). The library never plays tracks, so the status column
   is unavailable there (hidden and out of the header menu). The toolbar
   add menu carries one source the playlist widgets' menus don't: an
-  "Add folder..." action (`scanDirectory`).
+  "Add folder..." action (`scanDirectory`). The rows' context menu
+  carries a solo-row "Split / Trim..." (`TrimSplitDialog`, the same
+  dialog the import wizard's review uses): the accepted segments land as
+  **sibling library items** sharing the row's source — one item per
+  window, inheriting its metadata (the title suffixed, the source's real
+  duration never folded into the window) — via
+  `LibraryManager::splitItem()`, which creates the items through the
+  store's `ensureItem()` (a window an existing segment already occupies
+  reuses that item) and joins them with `addItems()`. The original item
+  stays (a playlist may still reference it). The playlist views' row
+  menus do not offer it (yet): a playlist row's item need not be a
+  library item, and splitting would force one.
 - `LibraryWidget::chooseFiles()`/`chooseDirectory()` are protected
   virtuals — a test seam, because QFileDialog is untestable offscreen
   (tests override them in a subclass). The "Add by URL..." entry and

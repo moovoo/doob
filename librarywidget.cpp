@@ -11,6 +11,7 @@
 #include "playlistmanager.h"
 #include "rowclipboard.h"
 #include "rowmenu.h"
+#include "trimsplitdialog.h"
 #include "trackmetadata.h"
 #include "urlimportdialog.h"
 #include "urlwizard.h"
@@ -608,6 +609,16 @@ void LibraryWidget::onViewContextMenu(const QPoint &pos)
         editMetadata(ids);
     });
 
+    // "Split / Trim…": a solo row only (one window per source) — the
+    // dialog's segments land as sibling library items sharing the row's
+    // source; the row itself stays.
+    QAction *split = menu->addAction("Split / Trim...");
+    split->setEnabled(ids.size() == 1);
+    connect(split, &QAction::triggered, this, [this, ids] {
+        if (ids.size() == 1)
+            splitItemDialog(ids.first());
+    });
+
     // The shared row verbs (Play now / Play next / Copy URL — no
     // "Add to library", the rows are library items). The library's rows
     // are not playlist rows: playlistId 0, no row numbers.
@@ -621,6 +632,33 @@ void LibraryWidget::onViewContextMenu(const QPoint &pos)
 void LibraryWidget::editMetadata(const QList<quint64> &ids)
 {
     openMetadataEditor(window(), ids);
+}
+
+void LibraryWidget::splitItemDialog(quint64 id)
+{
+    const MediaItem item = MediaItemStore::resolve(id);
+    if (!item.isValid())
+        return;
+    // Seeded with the item's own window (a segment row re-splits inside
+    // it, against the source's full duration).
+    TrimSplitDialog* dialog =
+        new TrimSplitDialog(item.title, item.durationMs,
+                            item.startMs, item.endMs, this);
+    connect(dialog, &QDialog::finished, this,
+            [this, dialog, item](int result) {
+                if (result == QDialog::Accepted) {
+                    QList<LibraryManager::ItemSegment> segments;
+                    for (const TrimSplitDialog::Segment &segment
+                         : dialog->segments())
+                        segments.append(LibraryManager::ItemSegment{
+                            segment.startMs, segment.endMs,
+                            segment.titleSuffix, });
+                    m_manager->splitItem(item, segments);
+                }
+                dialog->deleteLater();
+            });
+    dialog->setModal(true);
+    dialog->open();
 }
 
 void LibraryWidget::editSingleMetadata(quint64 id)

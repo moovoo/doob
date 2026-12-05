@@ -33,6 +33,7 @@ private slots:
     void addFilesAddsOnlyExistingFiles();
     void addFileOfStandaloneItemReusesItem();
     void addFilesWindowedEntriesLandAsOwnItems();
+    void splitItemLandsWindowedSiblings();
     void addFileWithProviderSource();
     void addFileSkipsFailedProviderFetch();
     void addFileSkippedSourceCarriesProviderHint();
@@ -283,6 +284,58 @@ void LibraryManagerTest::addFilesWindowedEntriesLandAsOwnItems()
     test::waitForIdle(m_lib);
     QCOMPARE(m_lib->count(), 2);
     QCOMPARE(addedSpy.count(), before);
+}
+
+void LibraryManagerTest::splitItemLandsWindowedSiblings()
+{
+    // Splitting a library item: each segment lands as its own library
+    // item sharing the source and metadata (the title suffixed, the
+    // source's full duration); the original stays; a re-split over an
+    // existing window reuses that segment's item.
+    const QUrl source("https://stream.example.com/album.mp3");
+    TrackMeta meta;
+    meta.title = QStringLiteral("Track");
+    meta.artist = QStringLiteral("Artist");
+    meta.durationMs = 120000;
+    const MediaItem item = m_store->ensureItem(source, meta);
+    QVERIFY(item.isValid());
+    m_lib->addItems({ item.id });
+
+    QSignalSpy addedSpy(m_lib, &LibraryManager::itemAdded);
+    const QList<quint64> ids = m_lib->splitItem(item, {
+        { 0, 60000, QStringLiteral("1/2") },
+        { 60000, 0, QStringLiteral("2/2") },
+    });
+    QCOMPARE(ids.size(), 2);
+    QCOMPARE(addedSpy.count(), 2);
+    QCOMPARE(m_lib->count(), 3);
+
+    const MediaItem first = m_store->item(ids.first());
+    QCOMPARE(first.source, source);
+    QCOMPARE(first.startMs, qint64(0));
+    QCOMPARE(first.endMs, qint64(60000));
+    QCOMPARE(first.title, QStringLiteral("Track — 1/2"));
+    QCOMPARE(first.durationMs, qint64(120000));
+    QVERIFY(m_lib->contains(ids.first()));
+    const MediaItem second = m_store->item(ids.last());
+    QCOMPARE(second.startMs, qint64(60000));
+    QCOMPARE(second.endMs, qint64(0));
+    QCOMPARE(second.title, QStringLiteral("Track — 2/2"));
+    QVERIFY(m_lib->contains(ids.last()));
+
+    // The original stays, untouched.
+    const MediaItem original = m_store->item(item.id);
+    QCOMPARE(original.title, QStringLiteral("Track"));
+    QVERIFY(!original.hasWindow());
+    QVERIFY(m_lib->contains(item.id));
+
+    // A re-split over the same window reuses the existing segment item:
+    // no duplicate, no new signal.
+    const QList<quint64> again =
+        m_lib->splitItem(item, { { 0, 60000, QStringLiteral("1/2") } });
+    QCOMPARE(again, QList<quint64>({ ids.first() }));
+    QCOMPARE(m_lib->count(), 3);
+    QCOMPARE(addedSpy.count(), 2);
 }
 
 void LibraryManagerTest::addFileWithProviderSource()

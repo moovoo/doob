@@ -543,6 +543,67 @@ void LibraryManager::addItems(const QList<quint64> &ids)
     }
 }
 
+namespace {
+
+// The item's metadata as a read would produce it (the segments inherit
+// it; the artwork rides along from the store's side table — the item
+// itself never carries the bytes).
+TrackMeta metaOfItem(const MediaItem &item)
+{
+    TrackMeta meta;
+    meta.title = item.title;
+    meta.artist = item.artist;
+    meta.album = item.album;
+    meta.albumArtist = item.albumArtist;
+    meta.composer = item.composer;
+    meta.genre = item.genre;
+    meta.comment = item.comment;
+    meta.trackNumber = item.trackNumber;
+    meta.trackTotal = item.trackTotal;
+    meta.discNumber = item.discNumber;
+    meta.discTotal = item.discTotal;
+    meta.year = item.year;
+    meta.durationMs = item.durationMs;
+    meta.bitrate = item.bitrate;
+    meta.sampleRate = item.sampleRate;
+    meta.channels = item.channels;
+    meta.extra = item.extra;
+    return meta;
+}
+
+} // namespace
+
+QList<quint64> LibraryManager::splitItem(const MediaItem &item,
+                                         const QList<ItemSegment> &segments)
+{
+    QList<quint64> ids;
+    if (!item.isValid() || segments.isEmpty())
+        return ids;
+    MediaItemStore* store = MediaItemStore::getInstance();
+    QString artMime;
+    QByteArray artData;
+    store->artwork(item.id, &artMime, &artData);
+    for (const ItemSegment &segment : segments) {
+        TrackMeta meta = metaOfItem(item);
+        meta.artMime = artMime;
+        meta.artData = artData;
+        if (!segment.titleSuffix.isEmpty())
+            meta.title = item.title + QStringLiteral(" — ") + segment.titleSuffix;
+        // The store's identity does the rest: a window an existing segment
+        // already occupies returns that item (no duplicate, no re-read);
+        // a fresh window lands as a new sibling of the source (the kind
+        // re-classifies from the source: local, provider, stream).
+        const MediaItem created =
+            store->ensureItem(item.source, meta, segment.startMs, segment.endMs);
+        if (created.isValid())
+            ids.append(created.id);
+    }
+    // The membership half: the new segments join the library (the existing
+    // ones are already in — addItems skips them), one itemAdded each.
+    addItems(ids);
+    return ids;
+}
+
 void LibraryManager::clear()
 {
     if (m_libraryIds.isEmpty())

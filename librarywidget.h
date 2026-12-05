@@ -61,6 +61,12 @@ protected:
     // like editMetadata.
     virtual void editSingleMetadata(quint64 id);
 
+private:
+    // The row's "Split / Trim…": the dialog (seeded with the item's own
+    // window) whose accepted segments land as sibling library items.
+    // Not a seam: TrimSplitDialog is plain arithmetic, testable as-is.
+    void splitItemDialog(quint64 id);
+
 private slots:
     void onAddFiles();
     void onAddFolder();

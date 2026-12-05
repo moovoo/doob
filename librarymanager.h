@@ -86,6 +86,26 @@ public:
     // Removes the item from the library (clears the flag); the item itself
     // stays in the store.
     bool removeItem(quint64 id);
+
+    // One segment of a split: a playback window of the source, plus the
+    // suffix appended to the item's title ("1/3" — empty keeps the title).
+    struct ItemSegment
+    {
+        qint64 startMs = 0;
+        qint64 endMs = 0;   // 0 = to the end of the source
+        QString titleSuffix;
+    };
+
+    // Splits (or trims) an existing item into segment siblings: one library
+    // item per window, sharing the item's source and metadata (the title
+    // with the suffix appended, the item's artwork carried over, the
+    // source's real duration never folded into the window). The original
+    // item stays — playlists may still reference it. A window an existing
+    // segment already occupies reuses that item (the store's (source,
+    // start, end) identity); the new items join the library (one itemAdded
+    // each, like addItems). Returns the segment ids, in order.
+    QList<quint64> splitItem(const MediaItem &item,
+                             const QList<ItemSegment> &segments);
     // Adds the items to the library (sets the flag): synchronous, the
     // items already live in the store (a playlist row, a drop). One
     // itemAdded per newly added item; ids the store does not hold are
