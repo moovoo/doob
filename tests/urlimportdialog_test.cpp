@@ -112,6 +112,7 @@ private slots:
     void selectAllChecksOnlyVisibleRows();
     void rowContextMenuEditsMetadata();
     void rowContextMenuSplitsTheRow();
+    void selectedRowContextMenuIsSoloNotBulk();
     void cancelEditChangesNothing();
     void bulkEditAppliesToSelectedRows();
     void plainSourceEditOverridesFetchedMetadata();
@@ -1053,6 +1054,39 @@ void UrlImportDialogTest::rowContextMenuEditsMetadata()
     QCOMPARE(meta.value(segmentKey(v1)).album, QString("Old Album"));
     QCOMPARE(meta.value(segmentKey(v2)).title, QString("Second"));
     QCOMPARE(meta.value(segmentKey(v2)).album, QString(""));
+}
+
+void UrlImportDialogTest::selectedRowContextMenuIsSoloNotBulk()
+{
+    // The clicked row is already selected (the natural gesture: click the
+    // row, then right-click it). The menu must be the solo one — the row
+    // counted once, with "Split / Trim…" — not the bulk variant of a
+    // duplicated selection ("Edit metadata of 2 selected…").
+    const QUrl v1("https://music.example.com/watch?v=1");
+    const QUrl listUrl("https://music.example.com/watch?v=1&list=L1");
+    m_provider.m_urls = { listUrl.toString() };
+    ListEntries list;
+    ListVideo a(v1);
+    a.title = "First";
+    a.durationMs = 60000;
+    list.videos = { a };
+    m_provider.m_lists[listUrl.toString()] = list;
+    QVERIFY(SourceManager::getInstance()->registerProvider(&m_provider));
+
+    UrlImportDialog* dialog = openDialog();
+    submit(dialog, { listUrl.toString() });
+    QCOMPARE(stage(dialog), 2);
+
+    QTreeWidgetItem* row = tree(dialog)->topLevelItem(0)->child(0);
+    row->setSelected(true); // the user clicked the row first
+    QCOMPARE(tree(dialog)->selectedItems().size(), 1);
+
+    QMenu* menu = requestRowMenu(dialog, row);
+    QVERIFY(menu != nullptr);
+    QCOMPARE(menu->actions().size(), 2); // Edit metadata… + Split / Trim…
+    QCOMPARE(menu->actions().first()->text(), QString("Edit metadata…"));
+    QVERIFY(!menu->actions().first()->text().contains("selected"));
+    QCOMPARE(menu->actions().last()->text(), QString("Split / Trim…"));
 }
 
 void UrlImportDialogTest::rowContextMenuSplitsTheRow()

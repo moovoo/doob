@@ -802,7 +802,11 @@ void UrlImportDialog::onTreeContextMenu(const QPoint &pos)
                 && (s->flags() & Qt::ItemIsUserCheckable) != 0)
                 rows.append(s);
     }
-    if (rows.size() < 2)
+    // The clicked row alone when it is not part of a (multi-)selection.
+    // Not "size < 2": a selection of exactly the clicked row already
+    // produced rows == [item] — appending again would duplicate it and
+    // turn the solo menu into the (split-less) bulk one.
+    if (!rows.contains(item))
         rows.append(item);
     // One editor at a time.
     if (findChild<QDialog*>(QStringLiteral("metadataEdit")) != nullptr
