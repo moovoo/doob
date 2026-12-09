@@ -414,7 +414,21 @@
   consecutive partition of one chosen range — moving a cell moves the
   shared boundary clamped into reach, add-after halves the selection,
   remove merges into the previous, "split evenly" replaces the rows;
-  the first start and the last end are fixed). On OK (validated — a
+  the first start and the last end are fixed). The split mode's
+  "From tracklist…" button (`TracklistDialog`, tracklistdialog.{h,cpp})
+  fills the table from a pasted tracklist (a YouTube comment, a CD's
+  booklet text) instead of typing every time by hand: the **auto** mode
+  (the default) recognises the usual shapes — a leading or trailing
+  "m:ss"/"h:mm:ss" per line with optional dashes/colons/dots/tabs around
+  it — skipping lines without a time, sorting ascending and keeping one
+  entry per time; a **custom regex** mode takes the user's pattern with
+  named groups (`(?<start>…)` the time, `(?<title>…)` optional, one match
+  per line; the help text carries an example). The dialog previews the
+  parse live and refuses an empty one; the accepted entries replace the
+  table's rows (the times the boundaries, the names the rows' titles; a
+  tracklist starting after the range's start keeps the head as an extra
+  untitled segment, one with nothing to partition shows an error).
+  On OK (validated — a
   bad field shows an error label) the row is replaced by N checked
   rows: each carries its window in its entry (UserRole), inherits the
   row's metadata (the source's full duration — the window never folds

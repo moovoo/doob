@@ -94,6 +94,7 @@ set(PROJECT_SOURCES
         listexpander.h listexpander.cpp
         urlimportdialog.h urlimportdialog.cpp
         trimsplitdialog.h trimsplitdialog.cpp
+        tracklistdialog.h tracklistdialog.cpp
         librarywidget.h librarywidget.cpp
         playlist.h
         playlistfile.h playlistfile.cpp
@@ -375,6 +376,7 @@ set(TEST_SOURCES
         tests/listexpander_test.cpp
         tests/urlimportdialog_test.cpp
         tests/trimsplitdialog_test.cpp
+        tests/tracklistdialog_test.cpp
         tests/playlistfile_test.cpp
         tests/playlistmanager_test.cpp
         tests/cliimport_test.cpp

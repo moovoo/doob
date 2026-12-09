@@ -5,6 +5,8 @@
 #include <QList>
 #include <QString>
 
+#include "tracklistdialog.h"
+
 // The "Split / Trim" dialog: turns one source into N consecutive segments —
 // a trim (one segment, the result of skipping/cutting) or a split (N >= 2
 // segments, a partition of one chosen range: no overlaps, no gaps). Pure
@@ -13,7 +15,10 @@
 // row's context menu (the post-import row menus reuse it too): it takes
 // the track's title, the source's total length and the current window as
 // prefill, and answers with the segments' windows plus per-segment title
-// suffixes (a trim keeps its title — an empty suffix).
+// suffixes (a trim keeps its title — an empty suffix). The split mode's
+// "From tracklist…" button fills the table from a pasted tracklist
+// (TracklistDialog): the parsed times become the boundaries, the parsed
+// names the rows' titles.
 class TrimSplitDialog : public QDialog
 {
     Q_OBJECT
@@ -68,6 +73,11 @@ private:
     void onAddSegmentClicked();
     void onRemoveSegmentClicked();
     void onSplitEvenlyClicked();
+    // The "From tracklist…" button: the helper dialog's accepted entries
+    // replace the table's rows (the times the boundaries, the names the
+    // titles); a parse with nothing to partition shows an error.
+    void onTracklistClicked();
+    void applyTracklist(const QList<TracklistDialog::Entry> &entries);
     void updateSplitButtons();
     // The split table from m_rows (the k/N suffix for the unedited rows).
     void refreshSplitTable();
@@ -90,6 +100,7 @@ private:
     class QPushButton* m_removeButton = nullptr;
     class QSpinBox* m_evenSpin = nullptr;
     class QPushButton* m_evenButton = nullptr;
+    class QPushButton* m_tracklistButton = nullptr;
     class QLabel* m_errorLabel = nullptr;
     class UiState* m_state = nullptr;
 

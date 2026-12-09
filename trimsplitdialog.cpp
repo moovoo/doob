@@ -2,6 +2,7 @@
 
 #include "dialogplumbing.h"
 #include "medialistmodel.h"
+#include "tracklistdialog.h"
 
 #include <QAbstractButton>
 #include <QButtonGroup>
@@ -18,6 +19,8 @@
 #include <QTableWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <utility>
 
 namespace {
 // A time as "m:ss" or "h:mm:ss" (minutes and seconds may run past 60 —
@@ -207,6 +210,9 @@ void TrimSplitDialog::buildSplitPage()
     m_evenSpin->setValue(4);
     m_evenButton = new QPushButton("Split evenly…", page);
     m_evenButton->setObjectName("evenButton");
+    m_tracklistButton = new QPushButton(QStringLiteral("From tracklist…"), page);
+    m_tracklistButton->setObjectName("tracklistButton");
+    buttons->addWidget(m_tracklistButton);
     buttons->addWidget(m_addButton);
     buttons->addWidget(m_removeButton);
     buttons->addStretch();
@@ -231,6 +237,8 @@ void TrimSplitDialog::buildSplitPage()
             &TrimSplitDialog::onRemoveSegmentClicked);
     connect(m_evenButton, &QPushButton::clicked, this,
             &TrimSplitDialog::onSplitEvenlyClicked);
+    connect(m_tracklistButton, &QPushButton::clicked, this,
+            &TrimSplitDialog::onTracklistClicked);
 
     m_stack->addWidget(page);
 }
@@ -523,6 +531,61 @@ void TrimSplitDialog::onSplitEvenlyClicked()
         m_rows.append({ position, position + length, QString(), false });
         position += length;
     }
+    refreshSplitTable();
+}
+
+void TrimSplitDialog::onTracklistClicked()
+{
+    TracklistDialog* dialog = new TracklistDialog(this);
+    connect(dialog, &QDialog::finished, this, [this, dialog](int result) {
+        if (result == QDialog::Accepted)
+            applyTracklist(dialog->entries());
+        dialog->deleteLater();
+    });
+    // Modal to the split dialog, non-blocking: the table stays testable
+    // (the result lands in the finished slot above).
+    dialog->setModal(true);
+    dialog->open();
+}
+
+void TrimSplitDialog::applyTracklist(
+    const QList<TracklistDialog::Entry> &entries)
+{
+    // The entries inside the range (the parser sorts and dedupes):
+    // times before the range's start are skipped, times at or past its
+    // end are outside the split.
+    QList<TracklistDialog::Entry> kept;
+    for (const TracklistDialog::Entry &entry : entries) {
+        if (entry.startMs >= m_rangeStart && entry.startMs < m_rangeEnd)
+            kept.append(entry);
+    }
+    // A tracklist that starts after the range's start keeps the head as
+    // an extra (untitled) segment — the partition stays gapless.
+    const bool prepend =
+        !kept.isEmpty() && kept.first().startMs > m_rangeStart;
+    if (!prepend && kept.size() < 2) {
+        showError(kept.isEmpty()
+                      ? QStringLiteral(
+                            "The tracklist holds no timestamps inside the "
+                            "range.")
+                      : QStringLiteral(
+                            "The tracklist holds a single timestamp inside "
+                            "the range — nothing to split."));
+        return;
+    }
+    m_errorLabel->hide();
+    QList<SplitRowData> rows;
+    if (prepend)
+        rows.append({ m_rangeStart, kept.first().startMs, QString(), false });
+    for (int i = 0; i < kept.size(); ++i) {
+        const qint64 start = kept.at(i).startMs;
+        const qint64 end = i + 1 < kept.size()
+                               ? kept.at(i + 1).startMs
+                               : m_rangeEnd;
+        const QString &title = kept.at(i).title;
+        rows.append({ start, end, title, !title.isEmpty() });
+    }
+    m_rows = std::move(rows);
     refreshSplitTable();
 }
 

@@ -2,10 +2,12 @@
 
 #include "settingsmanager.h"
 #include "trimsplitdialog.h"
+#include "tracklistdialog.h"
 
 #include <QCheckBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -42,6 +44,11 @@ private slots:
     void aSplitNeedsAtLeastTwoSegments();
     void theLastEndAndFirstStartAreFixed();
     void suffixDefaultsToKNAndKeepsCustomTitles();
+
+    // The "From tracklist…" helper.
+    void fromTracklistFillsTheTable();
+    void fromTracklistStartingLateKeepsAnExtraHead();
+    void fromTracklistWithNothingToSplitShowsAnError();
 
 private:
     TrimSplitDialog* open(qint64 durationMs, qint64 startMs = 0,
@@ -426,6 +433,87 @@ void TrimSplitDialogTest::suffixDefaultsToKNAndKeepsCustomTitles()
     QCOMPARE(segments.size(), 2);
     QCOMPARE(segments.at(0).titleSuffix, QString("1/2"));
     QCOMPARE(segments.at(1).titleSuffix, QString("Outro"));
+    dialog->deleteLater();
+}
+
+void TrimSplitDialogTest::fromTracklistFillsTheTable()
+{
+    TrimSplitDialog* dialog = open(600000);
+    QToolButton* split = dialog->findChild<QToolButton*>("splitModeButton");
+    QVERIFY(split != nullptr);
+    split->click();
+
+    QPushButton* tracklist =
+        dialog->findChild<QPushButton*>("tracklistButton");
+    QVERIFY(tracklist != nullptr);
+    tracklist->click();
+
+    TracklistDialog* helper = dialog->findChild<TracklistDialog*>();
+    QVERIFY(helper != nullptr);
+    helper->findChild<QPlainTextEdit*>("tracklistInput")->setPlainText(
+        QStringLiteral("0:00 Intro\n2:00 Second\n4:00 Third\n"));
+    helper->findChild<QPushButton*>("okButton")->click();
+
+    // The table: the parsed times the boundaries, the names the titles,
+    // the last segment to the range's end.
+    QTableWidget* table = dialog->findChild<QTableWidget*>("segmentsTable");
+    QCOMPARE(table->rowCount(), 3);
+    QCOMPARE(cellText(table, 0, 0), QString("0:00"));
+    QCOMPARE(cellText(table, 0, 2), QString("Intro"));
+    QCOMPARE(cellText(table, 1, 2), QString("Second"));
+    QCOMPARE(cellText(table, 2, 1), QString("10:00"));
+
+    const QList<TrimSplitDialog::Segment> segments = dialog->segments();
+    QCOMPARE(segments.size(), 3);
+    QCOMPARE(segments.at(0).startMs, qint64(0));
+    QCOMPARE(segments.at(0).endMs, qint64(120000));
+    QCOMPARE(segments.at(0).titleSuffix, QString("Intro"));
+    QCOMPARE(segments.at(2).endMs, qint64(600000));
+    QCOMPARE(segments.at(2).titleSuffix, QString("Third"));
+    dialog->deleteLater();
+}
+
+void TrimSplitDialogTest::fromTracklistStartingLateKeepsAnExtraHead()
+{
+    // A tracklist whose first time is after the range's start: the head
+    // before it stays an extra (untitled, k/N) segment — the partition
+    // stays gapless.
+    TrimSplitDialog* dialog = open(600000);
+    dialog->findChild<QToolButton*>("splitModeButton")->click();
+    dialog->findChild<QPushButton*>("tracklistButton")->click();
+    TracklistDialog* helper = dialog->findChild<TracklistDialog*>();
+    QVERIFY(helper != nullptr);
+    helper->findChild<QPlainTextEdit*>("tracklistInput")->setPlainText(
+        QStringLiteral("5:00 Only\n"));
+    helper->findChild<QPushButton*>("okButton")->click();
+
+    QTableWidget* table = dialog->findChild<QTableWidget*>("segmentsTable");
+    QCOMPARE(table->rowCount(), 2);
+    QCOMPARE(cellText(table, 0, 0), QString("0:00"));
+    QCOMPARE(cellText(table, 0, 1), QString("5:00"));
+    QCOMPARE(cellText(table, 0, 2), QString("1/2"));
+    QCOMPARE(cellText(table, 1, 2), QString("Only"));
+    dialog->deleteLater();
+}
+
+void TrimSplitDialogTest::fromTracklistWithNothingToSplitShowsAnError()
+{
+    // A single timestamp inside the range: nothing to partition — the
+    // error shows and the table stays as it was.
+    TrimSplitDialog* dialog = open(600000, 300000);  // the range 5:00–10:00
+    dialog->findChild<QToolButton*>("splitModeButton")->click();
+    dialog->findChild<QPushButton*>("tracklistButton")->click();
+    TracklistDialog* helper = dialog->findChild<TracklistDialog*>();
+    QVERIFY(helper != nullptr);
+    helper->findChild<QPlainTextEdit*>("tracklistInput")->setPlainText(
+        QStringLiteral("5:00 Only\n"));
+    helper->findChild<QPushButton*>("okButton")->click();
+
+    QTableWidget* table = dialog->findChild<QTableWidget*>("segmentsTable");
+    QCOMPARE(table->rowCount(), 1);
+    QLabel* error = dialog->findChild<QLabel*>("errorLabel");
+    QVERIFY(error != nullptr);
+    QVERIFY(error->isVisible());
     dialog->deleteLater();
 }
 
