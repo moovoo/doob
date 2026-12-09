@@ -18,9 +18,12 @@
 //   the track's time (parsed as m:ss or h:mm:ss) and an optional
 //   `(?<title>…)`. One match per line.
 //
-// The dialog previews the parse live; TrimSplitDialog maps the entries
-// onto its split table (the names land in the Title column). Pure string
-// work — no network, fully testable offscreen.
+// The dialog previews the parse live — and highlights it in the text
+// field as it goes (the matched line as a faint band, the time token as
+// a solid one), updating on every text, pattern or mode edit. TrimSplit
+// Dialog maps the entries onto its split table (the names land in the
+// Title column). Pure string work — no network, fully testable
+// offscreen.
 class TracklistDialog : public QDialog
 {
     Q_OBJECT
@@ -33,6 +36,17 @@ public:
         QString title;
     };
 
+    // One parsed line's place in the pasted text (the highlight): the
+    // line's index (0-based, '\n'-separated), the time token's range
+    // within the line, and the whole line's length.
+    struct Match
+    {
+        int line = 0;
+        int timeStart = 0;
+        int timeLength = 0;
+        int length = 0;
+    };
+
     explicit TracklistDialog(QWidget *parent = nullptr);
 
     // The parsed entries (ascending, duplicates dropped) — valid only
@@ -43,21 +57,29 @@ public:
     // directly): the auto heuristic, and the custom regex (with the
     // pattern's validity and the missing-`start`-group check reported
     // through `*problem`).
-    static QList<Entry> parseAuto(const QString &text);
+    // The parsers, with the optional match positions (the highlight);
+    // the matches come back in the same order as the entries.
+    static QList<Entry> parseAuto(const QString &text,
+                                  QList<Match> *matches = nullptr);
     static QList<Entry> parseRegex(const QString &text,
                                    const QString &pattern,
-                                   QString *problem);
+                                   QString *problem,
+                                   QList<Match> *matches = nullptr);
 
 private slots:
     void onOkClicked();
 
 private:
     // The live preview: the parse's shape (the count and the first few
-    // entries) or the failure reason.
+    // entries) or the failure reason — plus the text field's highlights
+    // (the matched lines, the time tokens), cleared on a failure.
     void updatePreview();
+    void updateHighlights(const QString &problem, const QList<Match> &matches);
     // The entries as the fields currently read (the mode decides the
-    // parser); empty on a failure, `*problem` the reason.
-    QList<Entry> currentEntries(QString *problem) const;
+    // parser); empty on a failure, `*problem` the reason, the optional
+    // `matches` the entries' positions.
+    QList<Entry> currentEntries(QString *problem,
+                                QList<Match> *matches = nullptr) const;
     void showError(const QString &message);
 
     class QPlainTextEdit* m_input = nullptr;

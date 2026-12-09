@@ -424,7 +424,13 @@
   entry per time; a **custom regex** mode takes the user's pattern with
   named groups (`(?<start>…)` the time, `(?<title>…)` optional, one match
   per line; the help text carries an example). The dialog previews the
-  parse live and refuses an empty one; the accepted entries replace the
+  parse live and refuses an empty one. It also **highlights the parse in
+  the text field** as it goes — the matched line as a faint band, the
+  time token as a stronger step — refreshing on every text, pattern or
+  mode edit and clearing on a failed parse; the highlight colours derive
+  from the field's own base colour (a small darker step on a light field,
+  a lighter step on a dark one), so they read on any style rather than
+  hard-coding a hue. The accepted entries replace the
   table's rows (the times the boundaries, the names the rows' titles; a
   tracklist starting after the range's start keeps the head as an extra
   untitled segment, one with nothing to partition shows an error).

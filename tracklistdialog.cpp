@@ -6,10 +6,13 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
+#include <QTextCharFormat>
+#include <QTextEdit>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -46,22 +49,42 @@ const QRegularExpression &autoTimeRegex()
     return rx;
 }
 
-// The entries in ascending time order, the same time once (the first
-// occurrence wins — a stable sort keeps the text's order within a time).
-void sortAndDedupe(QList<TracklistDialog::Entry> &entries)
+// A parsed line: its entry plus where it sits in the text (the
+// highlight rides along with the parse — the same order and dedup).
+struct ParsedLine
 {
-    std::stable_sort(entries.begin(), entries.end(),
-                     [](const TracklistDialog::Entry &a,
-                        const TracklistDialog::Entry &b) {
-                         return a.startMs < b.startMs;
+    TracklistDialog::Entry entry;
+    TracklistDialog::Match match;
+};
+
+// The lines in ascending time order, the same time once (the first
+// occurrence wins — a stable sort keeps the text's order within a time).
+void sortAndDedupe(QList<ParsedLine> &parsed)
+{
+    std::stable_sort(parsed.begin(), parsed.end(),
+                     [](const ParsedLine &a, const ParsedLine &b) {
+                         return a.entry.startMs < b.entry.startMs;
                      });
-    QList<TracklistDialog::Entry> out;
-    for (const TracklistDialog::Entry &entry : entries) {
-        if (!out.isEmpty() && out.last().startMs == entry.startMs)
+    QList<ParsedLine> out;
+    for (const ParsedLine &line : parsed) {
+        if (!out.isEmpty() && out.last().entry.startMs == line.entry.startMs)
             continue;
-        out.append(entry);
+        out.append(line);
     }
-    entries = std::move(out);
+    parsed = std::move(out);
+}
+
+// The parsed lines split into the entries and (optionally) the
+// positions — the two lists stay aligned.
+void splitParsed(const QList<ParsedLine> &parsed,
+                 QList<TracklistDialog::Entry> &entries,
+                 QList<TracklistDialog::Match> *matches)
+{
+    for (const ParsedLine &line : parsed) {
+        entries.append(line.entry);
+        if (matches != nullptr)
+            matches->append(line.match);
+    }
 }
 
 // The separators a tracklist sprinkles around the time ("0:00 - Intro",
@@ -158,12 +181,14 @@ TracklistDialog::TracklistDialog(QWidget *parent)
     updatePreview();
 }
 
-QList<TracklistDialog::Entry> TracklistDialog::parseAuto(const QString &text)
+QList<TracklistDialog::Entry> TracklistDialog::parseAuto(
+    const QString &text, QList<Match> *matches)
 {
-    QList<Entry> entries;
+    QList<ParsedLine> parsed;
     const QRegularExpression &rx = autoTimeRegex();
     const QStringList lines = text.split(QLatin1Char('\n'));
-    for (const QString &line : lines) {
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString &line = lines.at(i);
         const QRegularExpressionMatch match = rx.match(line);
         if (!match.hasMatch())
             continue; // no time on the line: not a track row
@@ -174,52 +199,69 @@ QList<TracklistDialog::Entry> TracklistDialog::parseAuto(const QString &text)
         // ("0:00 - Intro" → "Intro", "Intro — 2:34" → "Intro").
         QString title = line;
         title.remove(match.captured(1));
-        entries.append(Entry{ ms, cleanTitle(title) });
+        parsed.append(ParsedLine{
+            Entry{ ms, cleanTitle(title) },
+            Match{ i, static_cast<int>(match.capturedStart(1)),
+                   static_cast<int>(match.capturedLength(1)),
+                   static_cast<int>(line.size()), },
+        });
     }
-    sortAndDedupe(entries);
+    sortAndDedupe(parsed);
+    QList<Entry> entries;
+    splitParsed(parsed, entries, matches);
     return entries;
 }
 
 QList<TracklistDialog::Entry> TracklistDialog::parseRegex(
-    const QString &text, const QString &pattern, QString *problem)
+    const QString &text, const QString &pattern, QString *problem,
+    QList<Match> *matches)
 {
-    QList<Entry> entries;
+    QList<ParsedLine> parsed;
     const QRegularExpression rx(pattern);
     if (!rx.isValid()) {
         if (problem != nullptr)
             *problem = QStringLiteral("The pattern is not a valid regular "
                                       "expression: %1")
                            .arg(rx.errorString());
-        return entries;
+        return {};
     }
     if (!rx.namedCaptureGroups().contains(QStringLiteral("start"))) {
         if (problem != nullptr)
             *problem = QStringLiteral(
                 "The pattern needs a named group (?<start>…) for the "
                 "track's time.");
-        return entries;
+        return {};
     }
     const bool hasTitle =
         rx.namedCaptureGroups().contains(QStringLiteral("title"));
     const QStringList lines = text.split(QLatin1Char('\n'));
-    for (const QString &line : lines) {
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString &line = lines.at(i);
         const QRegularExpressionMatch match = rx.match(line);
         if (!match.hasMatch())
             continue; // no match on the line: skipped
         qint64 ms = 0;
+        const int timeStart =
+            static_cast<int>(match.capturedStart(QStringLiteral("start")));
         if (!parseTimeToken(match.captured(QStringLiteral("start")), ms))
             continue; // the group's text is not a time: skipped
-        entries.append(Entry{ ms,
-                              hasTitle
-                                  ? match.captured(QStringLiteral("title"))
-                                  : QString(), });
+        parsed.append(ParsedLine{
+            Entry{ ms,
+                   hasTitle ? match.captured(QStringLiteral("title"))
+                            : QString(), },
+            Match{ i, timeStart,
+                   static_cast<int>(match.capturedLength(QStringLiteral("start"))),
+                   static_cast<int>(line.size()), },
+        });
     }
-    sortAndDedupe(entries);
+    sortAndDedupe(parsed);
+    QList<Entry> entries;
+    splitParsed(parsed, entries, matches);
     return entries;
 }
 
 QList<TracklistDialog::Entry> TracklistDialog::currentEntries(
-    QString *problem) const
+    QString *problem, QList<Match> *matches) const
 {
     if (problem != nullptr)
         problem->clear();
@@ -230,15 +272,70 @@ QList<TracklistDialog::Entry> TracklistDialog::currentEntries(
     }
     if (m_regexRadio->isChecked())
         return parseRegex(m_input->toPlainText(), m_patternEdit->text(),
-                          problem);
-    return parseAuto(m_input->toPlainText());
+                          problem, matches);
+    return parseAuto(m_input->toPlainText(), matches);
+}
+
+void TracklistDialog::updateHighlights(const QString &problem,
+                                       const QList<Match> &matches)
+{
+    QList<QTextEdit::ExtraSelection> selections;
+    if (problem.isEmpty() && !matches.isEmpty()) {
+        // The document's line offsets (the matches carry line indices;
+        // they arrive in time order, not line order).
+        const QStringList lines = m_input->toPlainText().split(QLatin1Char('\n'));
+        QVector<qsizetype> lineOffsets;
+        lineOffsets.reserve(lines.size());
+        qsizetype offset = 0;
+        for (const QString &line : lines) {
+            lineOffsets.append(offset);
+            offset += line.size() + 1; // the '\n'
+        }
+        // The highlight derives from the field's own colors — a small
+        // step away from them, so it reads on any style (a darker step
+        // on a light field, a lighter one on a dark field; the time
+        // token steps further than the line's band).
+        const QColor base = m_input->palette().color(QPalette::Base);
+        const bool darkField = base.lightnessF() < 0.5;
+        QTextCharFormat lineFormat;
+        lineFormat.setBackground(
+            darkField ? base.lighter(120) : base.darker(108));
+        QTextCharFormat timeFormat;
+        timeFormat.setBackground(
+            darkField ? base.lighter(160) : base.darker(125));
+        auto addSelection = [this, &selections](qsizetype from, qsizetype to,
+                                                const QTextCharFormat &format) {
+            QTextEdit::ExtraSelection selection;
+            QTextCursor cursor(m_input->document());
+            // QTextCursor positions are ints (the text field's own).
+            cursor.setPosition(static_cast<int>(from));
+            cursor.setPosition(static_cast<int>(to), QTextCursor::KeepAnchor);
+            selection.cursor = std::move(cursor);
+            selection.format = format;
+            selections.append(selection);
+        };
+        for (const Match &match : matches) {
+            if (match.line < 0 || match.line >= lines.size())
+                continue;
+            const qsizetype lineStart = lineOffsets.at(match.line);
+            // The line first, the time over it (the later selections
+            // paint over the earlier ones).
+            addSelection(lineStart, lineStart + match.length, lineFormat);
+            addSelection(lineStart + match.timeStart,
+                         lineStart + match.timeStart + match.timeLength,
+                         timeFormat);
+        }
+    }
+    m_input->setExtraSelections(selections);
 }
 
 void TracklistDialog::updatePreview()
 {
     m_errorLabel->hide();
     QString problem;
-    const QList<Entry> entries = currentEntries(&problem);
+    QList<Match> matches;
+    const QList<Entry> entries = currentEntries(&problem, &matches);
+    updateHighlights(problem, matches);
     if (!problem.isEmpty()) {
         m_previewLabel->setText(problem);
         return;

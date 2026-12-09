@@ -5,6 +5,7 @@
 
 #include <QLabel>
 #include <QLineEdit>
+#include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
@@ -35,6 +36,10 @@ private slots:
     void okParsesAndCloses();
     void okWithNoTimestampsKeepsTheDialogOpen();
     void regexModeSwitchesTheParser();
+
+    // The live highlights.
+    void highlightsFollowTheMatches();
+    void highlightsFollowTheRegex();
 
 private:
     TracklistDialog* open();
@@ -203,6 +208,48 @@ void TracklistDialogTest::regexModeSwitchesTheParser()
     QCOMPARE(dialog->entries().size(), 2);
     QCOMPARE(dialog->entries().at(0).title, QStringLiteral("Alpha"));
     QCOMPARE(dialog->entries().at(1).title, QStringLiteral("Beta"));
+}
+
+void TracklistDialogTest::highlightsFollowTheMatches()
+{
+    TracklistDialog* dialog = open();
+    setText(dialog, QStringLiteral("0:00 Intro\nno time here\n2:00 - B\n"));
+    QPlainTextEdit* input =
+        dialog->findChild<QPlainTextEdit*>("tracklistInput");
+    QVERIFY(input != nullptr);
+    // Two matched lines: each gets the line's band and the time token's
+    // step (two extra selections per line).
+    QCOMPARE(input->extraSelections().size(), 4);
+    // The highlight derives from the field's own colors — a step away
+    // from the base, not a fixed hue.
+    const QColor base = input->palette().color(QPalette::Base);
+    const QColor background =
+        input->extraSelections().last().format.background().color();
+    QVERIFY(background.isValid());
+    QVERIFY(background != base);
+    // An unmatched text clears them.
+    setText(dialog, QStringLiteral("nothing matches"));
+    QCOMPARE(input->extraSelections().size(), 0);
+}
+
+void TracklistDialogTest::highlightsFollowTheRegex()
+{
+    TracklistDialog* dialog = open();
+    dialog->findChild<QRadioButton*>("regexModeRadio")->click();
+    QLineEdit* pattern = dialog->findChild<QLineEdit*>("patternEdit");
+    QVERIFY(pattern != nullptr);
+    pattern->setText(QStringLiteral(R"((?<start>\d+:\d+)\s*-\s*(?<title>.+))"));
+    setText(dialog, QStringLiteral("0:00 - Alpha\n2:00 - Beta\n"));
+    QPlainTextEdit* input =
+        dialog->findChild<QPlainTextEdit*>("tracklistInput");
+    QVERIFY(input != nullptr);
+    QCOMPARE(input->extraSelections().size(), 4);
+    // A pattern that matches nothing clears the highlights.
+    pattern->setText(QStringLiteral(R"((?<start>\d+:\d+)\s*\+\s*(?<title>.+))"));
+    QCOMPARE(input->extraSelections().size(), 0);
+    // An invalid pattern clears them too (the parse failed).
+    pattern->setText(QStringLiteral("("));
+    QCOMPARE(input->extraSelections().size(), 0);
 }
 
 QTEST_MAIN(TracklistDialogTest)
